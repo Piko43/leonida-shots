@@ -1,0 +1,1220 @@
+'use strict';
+
+/* =========================================================
+   Leonida Shots — jeu à boire à deux sur GTA 6
+   Appli web hors ligne, sans serveur. Les données par défaut
+   sont dans data.js ; les réglages et la partie sont gardés
+   dans le téléphone (localStorage).
+   ========================================================= */
+
+const APP_VERSION = '1.0.0';
+const LS_SETTINGS = 'leonida.settings.v1';
+const LS_GAME = 'leonida.game.v1';
+const LS_NAMES = 'leonida.names.v1';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const rand = (n) => Math.floor(Math.random() * n);
+const sum = (arr) => arr.reduce((a, b) => a + b, 0);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const reducedMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const plural = (n, word) => `${n} ${word}${Math.abs(n) > 1 ? 's' : ''}`;
+const gorgees = (n) => plural(n, 'gorgée');
+
+function fmt(ms) {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+function fmtUp(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+function fmtS(sec) {
+  if (sec < 60) return `${sec} s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s ? `${m} min ${s}` : `${m} min`;
+}
+
+/* ---------------- Réglages ---------------- */
+
+const DEFI_EDITABLE = ['name', 'text', 'distance', 'time', 'hold', 'cons', 'enabled'];
+
+function defaultSettings() {
+  return {
+    version: DEFAULTS_VERSION,
+    game: clone(DEFAULT_GAME),
+    sips: clone(DEFAULT_SIPS),
+    wheels: clone(DEFAULT_WHEELS),
+    defis: DEFAULT_DEFIS.map((d) => ({ ...clone(d), enabled: true })),
+  };
+}
+
+function mergeSettings(raw) {
+  const d = defaultSettings();
+  if (!raw || typeof raw !== 'object') return d;
+  const out = d;
+  out.game = { ...d.game, ...(raw.game || {}) };
+  out.sips = d.sips.map((s) => {
+    const r = (raw.sips || []).find((x) => x.id === s.id);
+    return r && Number.isFinite(+r.value) ? { ...s, value: +r.value } : s;
+  });
+  for (const k of Object.keys(d.wheels)) {
+    const r = raw.wheels && raw.wheels[k];
+    if (r && Array.isArray(r.items) && r.items.length) out.wheels[k] = { ...d.wheels[k], items: r.items.map(String) };
+  }
+  out.defis = d.defis.map((def) => {
+    const r = (raw.defis || []).find((x) => x.id === def.id);
+    if (!r) return def;
+    const merged = { ...def };
+    for (const f of DEFI_EDITABLE) {
+      if (f in r) merged[f] = r[f];
+      else if (f === 'time' || f === 'hold' || f === 'distance') {
+        // l'utilisateur a pu supprimer un temps : on respecte l'absence si le défi a déjà été réglé
+        if (r._edited) delete merged[f];
+      }
+    }
+    if (r._edited) merged._edited = true;
+    return merged;
+  });
+  return out;
+}
+
+function loadSettings() {
+  try { return mergeSettings(JSON.parse(localStorage.getItem(LS_SETTINGS))); } catch (e) { return defaultSettings(); }
+}
+function saveSettings() {
+  try { localStorage.setItem(LS_SETTINGS, JSON.stringify(S)); } catch (e) { /* stockage plein ou indisponible */ }
+}
+
+let S = loadSettings();
+
+/* ---------------- Partie ---------------- */
+
+function loadGame() {
+  try { return JSON.parse(localStorage.getItem(LS_GAME)) || null; } catch (e) { return null; }
+}
+function saveGame() {
+  try {
+    if (G) localStorage.setItem(LS_GAME, JSON.stringify(G));
+    else localStorage.removeItem(LS_GAME);
+  } catch (e) { /* rien */ }
+}
+
+let G = loadGame();
+let view = G ? 'game' : 'home';
+
+const defById = (id) => S.defis.find((d) => d.id === id);
+const me = () => G.players[G.active];
+const op = () => G.players[1 - G.active];
+
+function parseItem(raw) {
+  const s = String(raw).trim();
+  return s.startsWith('!') ? { value: s.slice(1).trim(), rare: true } : { value: s, rare: false };
+}
+
+function spinWheel(key) {
+  if (DICE[key]) return { key, label: DICE[key].label, value: String(DICE[key].roll()) };
+  const w = S.wheels[key];
+  if (!w || !w.items.length) return { key, label: key, value: '?' };
+  const items = w.items.map(parseItem).filter((i) => i.value);
+  const weights = items.map((i) => (i.rare ? 1 : 3));
+  let r = Math.random() * sum(weights);
+  let pick = items[items.length - 1];
+  for (let i = 0; i < items.length; i++) {
+    r -= weights[i];
+    if (r < 0) { pick = items[i]; break; }
+  }
+  return { key, label: w.label, value: pick.value, rare: pick.rare };
+}
+
+function defiText(def) {
+  return String(def.text || '').replace(/\{distance\}/g, def.distance || '?');
+}
+
+function timerKind(def) {
+  if (def.watch) return 'watch';
+  if (def.time) return 'limit';
+  if (def.hold) return 'hold';
+  return null;
+}
+
+function effLimit(inst, def) {
+  const halve = inst.constraint && inst.constraint.key === 'temps';
+  return Math.round((def.time || 0) * (halve ? 0.5 : 1));
+}
+
+function newInstance(def) {
+  return {
+    id: def.id,
+    draws: (def.draws || []).map(spinWheel),
+    status: 'todo',
+    constraint: null,
+    points: 0,
+    penaltyCount: 0,
+    timer: null,
+  };
+}
+
+function pickDefis(n, exclude = []) {
+  const pool = S.defis.filter((d) => d.enabled !== false && !exclude.includes(d.id));
+  const out = [];
+  while (out.length < n && pool.length) out.push(pool.splice(rand(pool.length), 1)[0]);
+  return out;
+}
+
+function newTurn() {
+  const n = Math.max(2, +S.game.defisPerTurn || 6);
+  const defis = pickDefis(n).map(newInstance);
+  return {
+    defis,
+    debt: Math.floor(defis.length / 2),
+    rerolls: 0,
+    paidRerolls: 0,
+    base: {},
+    events: 0,
+    drunk: 0,
+    timer: { remaining: Math.max(1, +S.game.turnMinutes || 10) * 60000, running: false, endAt: null, started: false },
+    timeUp: false,
+    committed: false,
+  };
+}
+
+function newGame(names, randomStart) {
+  G = {
+    players: names.map((name) => ({ name, totals: { sips: 0, defis: 0, turns: 0, morts: 0, etoiles: 0 } })),
+    turn: 1,
+    active: randomStart ? rand(2) : 0,
+    phase: 'prep',
+    current: null,
+    history: [],
+    startedAt: Date.now(),
+  };
+  try { localStorage.setItem(LS_NAMES, JSON.stringify(names)); } catch (e) { /* rien */ }
+  saveGame();
+}
+
+/* ---- Chrono général ---- */
+function gRemaining() {
+  const t = G.current.timer;
+  return t.running ? Math.max(0, t.endAt - Date.now()) : t.remaining;
+}
+function gStart() {
+  const t = G.current.timer;
+  if (t.running || G.current.timeUp) return;
+  t.endAt = Date.now() + t.remaining;
+  t.running = true;
+  t.started = true;
+  // relance les chronos de défi mis en pause avec le chrono général
+  for (const inst of G.current.defis) {
+    const dt = inst.timer;
+    if (dt && dt.pausedByGeneral) {
+      dt.endAt = Date.now() + dt.remaining;
+      dt.running = true;
+      dt.pausedByGeneral = false;
+    }
+  }
+  wakeLockOn();
+}
+function gPause() {
+  const t = G.current.timer;
+  if (!t.running) return;
+  t.remaining = gRemaining();
+  t.running = false;
+  t.endAt = null;
+  for (const inst of G.current.defis) {
+    const dt = inst.timer;
+    if (dt && dt.running && dt.kind !== 'watch') {
+      dt.remaining = Math.max(0, dt.endAt - Date.now());
+      dt.running = false;
+      dt.pausedByGeneral = true;
+    }
+  }
+  wakeLockOff();
+}
+
+/* ---- Chrono d'un défi ---- */
+function dRemaining(dt) {
+  if (dt.kind === 'watch') return dt.running ? Date.now() - dt.startAt : (dt.elapsed || 0);
+  if (dt.running) return Math.max(0, dt.endAt - Date.now());
+  if (dt.finished) return 0;
+  return dt.remaining ?? dt.duration;
+}
+
+/* ---- Calcul du tour ---- */
+function computeTurn(cur) {
+  const done = cur.defis.filter((d) => d.status === 'done');
+  const points = sum(done.map((d) => d.points));
+  const baseLines = S.sips
+    .map((s) => ({ label: s.label, count: cur.base[s.id] || 0, value: s.value }))
+    .filter((l) => l.count > 0)
+    .map((l) => ({ ...l, total: l.count * l.value }));
+  const penLines = cur.defis
+    .filter((d) => d.penaltyCount > 0)
+    .map((d) => {
+      const def = defById(d.id);
+      const value = def && def.penalty ? def.penalty.sips : 0;
+      return { label: `${def ? def.name : d.id} : ${def && def.penalty ? def.penalty.label.toLowerCase() : 'pénalité'}`, count: d.penaltyCount, value, total: d.penaltyCount * value };
+    });
+  const base = sum(baseLines.map((l) => l.total));
+  const pen = sum(penLines.map((l) => l.total));
+  const paid = cur.paidRerolls * (+S.game.paidRerollSips || 0);
+  const rest = Math.max(0, cur.debt - points);
+  const over = Math.max(0, points - cur.debt);
+  const events = cur.events * (+S.game.eventSips || 0);
+  return {
+    debt: cur.debt, points, successes: done.length, total: cur.defis.length,
+    rest, over, baseLines, base, penLines, pen, paid, events,
+    me: rest + base + pen + paid,
+    op: over + events,
+  };
+}
+
+function commitTurn() {
+  const cur = G.current;
+  if (!cur || cur.committed) return;
+  const r = computeTurn(cur);
+  const p = me();
+  const o = op();
+  p.totals.sips += r.me;
+  o.totals.sips += r.op;
+  p.totals.defis += r.successes;
+  p.totals.turns += 1;
+  p.totals.morts += (cur.base.mort || 0) + (cur.base['mort-gang'] || 0);
+  p.totals.etoiles += cur.base.etoile || 0;
+  G.history.push({ turn: G.turn, player: G.active, points: r.points, successes: r.successes, total: r.total, me: r.me, op: r.op });
+  cur.committed = true;
+}
+
+/* ---------------- Son, vibration, écran allumé ---------------- */
+
+let actx = null;
+function unlockAudio() {
+  try {
+    if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === 'suspended') actx.resume();
+  } catch (e) { actx = null; }
+}
+function tone(freq, start, dur, vol = 0.22, freqEnd = null, type = 'square') {
+  if (!actx) return;
+  const o = actx.createOscillator();
+  const g = actx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, start);
+  if (freqEnd) o.frequency.linearRampToValueAtTime(freqEnd, start + dur);
+  g.gain.setValueAtTime(0.0001, start);
+  g.gain.exponentialRampToValueAtTime(vol, start + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+  o.connect(g).connect(actx.destination);
+  o.start(start);
+  o.stop(start + dur + 0.05);
+}
+function vibrate(pattern) {
+  if (S.game.vibrate && navigator.vibrate) {
+    try { navigator.vibrate(pattern); } catch (e) { /* rien */ }
+  }
+}
+function alarmShort() {
+  if (S.game.sound) {
+    unlockAudio();
+    if (actx) { const t = actx.currentTime; [0, 0.22, 0.44].forEach((d) => tone(988, t + d, 0.16)); }
+  }
+  vibrate([200, 100, 200]);
+}
+function alarmLong() {
+  if (S.game.sound) {
+    unlockAudio();
+    if (actx) {
+      const t = actx.currentTime;
+      for (let i = 0; i < 5; i++) tone(620, t + i * 0.5, 0.45, 0.25, 1240, 'sawtooth');
+      tone(1320, t + 2.6, 0.6, 0.25);
+    }
+  }
+  vibrate([500, 200, 500, 200, 900]);
+}
+function tick() { vibrate(15); }
+
+let wakeLock = null;
+async function wakeLockOn() {
+  if (!S.game.wakeLock || !('wakeLock' in navigator)) return;
+  try { if (!wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) { wakeLock = null; }
+}
+function wakeLockOff() {
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && G && G.current && G.current.timer.running) wakeLockOn();
+});
+
+function announce(msg) {
+  const a = $('#announcer');
+  a.textContent = '';
+  setTimeout(() => { a.textContent = msg; }, 30);
+}
+
+/* ---------------- Fenêtre modale ---------------- */
+
+function modal({ title, html = '', actions }) {
+  return new Promise((resolve) => {
+    const root = $('#modal-root');
+    const prevFocus = document.activeElement;
+    root.innerHTML = `
+      <div class="modal-back" role="dialog" aria-modal="true" aria-labelledby="m-title">
+        <div class="modal">
+          <h3 id="m-title">${esc(title)}</h3>
+          ${html}
+          <div class="actions">${actions.map((a, i) => `<button type="button" class="btn ${a.cls || ''}" data-m="${i}">${esc(a.label)}</button>`).join('')}</div>
+        </div>
+      </div>`;
+    const back = root.firstElementChild;
+    const close = (v) => {
+      root.innerHTML = '';
+      document.removeEventListener('keydown', onKey);
+      if (prevFocus && prevFocus.focus) prevFocus.focus();
+      resolve(v);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') close(null); };
+    document.addEventListener('keydown', onKey);
+    back.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-m]');
+      if (b) {
+        const a = actions[+b.dataset.m];
+        const v = typeof a.value === 'function' ? a.value(back) : a.value;
+        if (v !== undefined) close(v);
+      } else if (e.target === back) close(null);
+    });
+    const first = back.querySelector('textarea, input, .btn.primary, .btn');
+    if (first) first.focus();
+  });
+}
+const confirmBox = (title, text, okLabel = 'Confirmer', cls = 'primary') =>
+  modal({ title, html: `<p>${text}</p>`, actions: [{ label: okLabel, value: true, cls }, { label: 'Annuler', value: false, cls: 'ghost' }] });
+
+/* ---------------- Rendu ---------------- */
+
+const app = $('#app');
+
+function mainView() { return G ? 'game' : 'home'; }
+
+function render() {
+  $('#btn-back').hidden = view === 'home' || view === 'game';
+  if (view === 'home') app.innerHTML = renderHome();
+  else if (view === 'game') app.innerHTML = renderGame();
+  else if (view === 'defis') app.innerHTML = renderDefis();
+  else if (view === 'rules') app.innerHTML = renderRules();
+  else if (view === 'settings') app.innerHTML = renderSettings();
+  updateTimers();
+}
+
+function go(v) {
+  view = v;
+  render();
+  window.scrollTo(0, 0);
+  app.focus({ preventScroll: true });
+}
+
+/* ---- Accueil ---- */
+function renderHome() {
+  let names = ['', ''];
+  try { names = JSON.parse(localStorage.getItem(LS_NAMES)) || names; } catch (e) { /* rien */ }
+  return `
+    <section class="hero">
+      <div class="sun" aria-hidden="true"></div>
+      <h2>Le jeu à boire à deux sur GTA 6</h2>
+      <p class="muted small">Défis tirés au sort · chronos · compteur de gorgées</p>
+    </section>
+    <form class="card" id="new-game-form">
+      <h3>Nouvelle partie</h3>
+      <label class="field"><span>Joueur 1</span><input type="text" id="name1" maxlength="20" autocomplete="off" value="${esc(names[0])}" placeholder="Joueur 1"></label>
+      <label class="field"><span>Joueur 2</span><input type="text" id="name2" maxlength="20" autocomplete="off" value="${esc(names[1])}" placeholder="Joueur 2"></label>
+      <label class="check"><input type="checkbox" id="random-start" checked> Tirer au sort qui commence</label>
+      <button type="submit" class="btn primary block big">Commencer la partie</button>
+    </form>
+    <div class="card note small"><strong>Avant de jouer :</strong> faites une sauvegarde manuelle dans GTA 6. Vous la rechargerez à la fin, pour ne pas toucher à la partie principale.</div>
+    <div class="menu-list">
+      <button class="btn block" data-act="go" data-view="rules">Les règles</button>
+      <button class="btn block" data-act="go" data-view="defis">Les ${S.defis.filter((d) => d.enabled !== false).length} défis</button>
+      <button class="btn block" data-act="go" data-view="settings">Réglages</button>
+    </div>
+    <p class="small muted center" style="margin-top:22px">Réservé aux adultes · L'abus d'alcool est dangereux pour la santé, à consommer avec modération.</p>
+    <p class="small muted center">Projet de fan non officiel, sans lien avec Rockstar Games ni Take-Two Interactive.</p>`;
+}
+
+/* ---- Partie ---- */
+function renderGame() {
+  if (!G) return renderHome();
+  if (G.phase === 'prep') return renderPrep();
+  if (G.phase === 'play') return renderPlay();
+  if (G.phase === 'summary') return renderSummary();
+  if (G.phase === 'end') return renderEnd();
+  return '';
+}
+
+function totalsLine() {
+  return `<p class="small muted center">Gorgées depuis le début : ${G.players.map((p) => `${esc(p.name)} <b>${p.totals.sips}</b>`).join(' · ')}</p>`;
+}
+
+function renderPrep() {
+  const n = Math.max(2, +S.game.defisPerTurn || 6);
+  return `
+    <h2>Tour ${G.turn}</h2>
+    <div class="card">
+      <p class="turn-title">À toi de jouer, <span class="name">${esc(me().name)}</span> !</p>
+      <p class="muted">${esc(op().name)} arbitre : il valide les défis, gère les chronos et désigne les cibles.</p>
+    </div>
+    ${G.turn === 1 ? '<div class="card note small"><strong>Sauvegarde :</strong> faites une sauvegarde manuelle dans le jeu avant ce premier tour.</div>' : ''}
+    <button class="btn primary block big" data-act="draw">Tirer les ${n} défis</button>
+    <p class="small muted center">Objectif : ${Math.floor(n / 2)} points pour ne rien boire. ${S.game.turnMinutes} minutes de jeu.</p>
+    ${G.history.length ? totalsLine() : ''}
+    ${G.history.length ? '<button class="btn ghost block" data-act="finish-game">Finir la partie</button>' : ''}`;
+}
+
+function renderPlay() {
+  const cur = G.current;
+  const r = computeTurn(cur);
+  const t = cur.timer;
+  const segs = [];
+  for (let i = 0; i < Math.max(cur.defis.length, r.points); i++) {
+    segs.push(`<span class="${i < r.points ? (i < cur.debt ? 'on' : 'bonus') : ''}"></span>`);
+  }
+  let timerBtn;
+  if (cur.timeUp) timerBtn = '<span class="chip orange">Temps écoulé</span>';
+  else if (!t.started) timerBtn = `<button class="btn primary" data-act="g-start">Lancer le chrono</button>`;
+  else if (t.running) timerBtn = `<button class="btn sm" data-act="g-pause">Pause</button>`;
+  else timerBtn = `<button class="btn cyan sm" data-act="g-start">Reprendre</button>`;
+
+  return `
+    <div class="hud">
+      <div class="hud-top">
+        <div class="big-timer" data-gtimer role="timer" aria-label="Temps restant du tour">${fmt(gRemaining())}</div>
+        <div class="grow" style="flex:1;text-align:right">${timerBtn}</div>
+      </div>
+      <div class="meter" aria-hidden="true">${segs.join('')}</div>
+      <div class="score-line">Points <b>${r.points}</b> / ${cur.debt} · Pour l'instant : ${esc(me().name)} <span class="who-me">${r.me}</span> · ${esc(op().name)} <span class="who-op">${r.op}</span></div>
+    </div>
+    <p class="turn-title">Tour ${G.turn} · <span class="name">${esc(me().name)}</span> joue, ${esc(op().name)} arbitre</p>
+    ${cur.timeUp ? '<div class="banner" role="alert">Temps écoulé ! Validez les défis réussis juste avant la sonnerie, puis passez au bilan.</div>' : ''}
+    ${!t.started && !cur.timeUp ? '<p class="small muted">Lisez les défis, utilisez une relance si besoin, puis lancez le chrono.</p>' : ''}
+    <section aria-label="Défis du tour">${cur.defis.map((inst, i) => renderDefiCard(inst, i)).join('')}</section>
+
+    <h3>Ivresse</h3>
+    <div class="segmented" role="group" aria-label="Niveau d'ivresse du personnage">
+      ${['Sobre', `Palier 1 (+${S.game.drunkBonus1})`, `Palier 2 (+${S.game.drunkBonus2})`].map((l, lvl) => `<button type="button" data-act="drunk" data-lvl="${lvl}" aria-pressed="${cur.drunk === lvl}">${l}</button>`).join('')}
+    </div>
+    <p class="small muted">Vers 3 verres dans le jeu pour le palier 1, vers 6 pour le palier 2. Le bonus s'ajoute à chaque défi validé tant que le personnage est ivre.</p>
+
+    <h3>Gorgées de base · ${esc(me().name)}</h3>
+    <div class="steppers">
+      ${S.sips.map((s) => stepper(`sip:${s.id}`, s.label, `+${s.value}`, cur.base[s.id] || 0)).join('')}
+    </div>
+    <h3>Bonus</h3>
+    <div class="steppers">
+      ${stepper('event', 'Événement aléatoire terminé', `+${S.game.eventSips} pour ${esc(op().name)}`, cur.events)}
+    </div>
+
+    <button class="btn primary block big" style="margin-top:22px" data-act="end-turn">Terminer le tour</button>`;
+}
+
+function stepper(key, label, val, count) {
+  return `
+    <div class="stepper">
+      <button type="button" data-act="step" data-key="${esc(key)}" data-d="-1" aria-label="Retirer : ${esc(label)}">−</button>
+      <span class="lbl">${esc(label)} <span class="val">${esc(val)}</span></span>
+      <span class="count" aria-live="polite">${count}</span>
+      <button type="button" class="plus" data-act="step" data-key="${esc(key)}" data-d="1" aria-label="Ajouter : ${esc(label)}">+</button>
+    </div>`;
+}
+
+function timerChip(inst, def) {
+  const k = timerKind(def);
+  if (k === 'limit') return `<span class="chip orange">Temps limite ${fmtS(effLimit(inst, def))}</span>`;
+  if (k === 'hold') return `<span class="chip orange">À tenir ${fmtS(def.hold)}</span>`;
+  if (k === 'watch') return '<span class="chip orange">Chrono libre</span>';
+  return '';
+}
+
+function renderDefiCard(inst, i) {
+  const def = defById(inst.id);
+  if (!def) return '';
+  const cur = G.current;
+  const done = inst.status === 'done';
+  const k = timerKind(def);
+  const freeLeft = Math.max(0, (+S.game.freeRerolls || 0) - cur.rerolls);
+  const rerollLabel = freeLeft > 0 ? `Relancer (gratuit)` : `Relancer (+${S.game.paidRerollSips})`;
+  const consAvail = (def.cons || []).length > 0;
+
+  let timerBox = '';
+  if (k) {
+    const dt = inst.timer;
+    let lbl = k === 'limit' ? 'Temps limite' : k === 'hold' ? 'Durée à tenir' : 'Chrono libre : arrêtez-le à l\'arrivée';
+    let btns;
+    if (!dt) btns = `<button class="btn cyan sm" data-act="d-start" data-i="${i}">Lancer</button>`;
+    else if (dt.running) btns = `<button class="btn sm" data-act="d-stop" data-i="${i}">Arrêter</button>`;
+    else btns = `<button class="btn sm" data-act="d-reset" data-i="${i}">Remettre à zéro</button>`;
+    if (dt && dt.finished) lbl = k === 'hold' ? 'Tenu jusqu\'au bout !' : 'Temps écoulé';
+    else if (dt && !dt.running && dt.kind === 'watch') lbl = 'Temps réalisé';
+    else if (dt && dt.capped) lbl += ' (limité par le chrono du tour)';
+    else if (dt && dt.pausedByGeneral) lbl += ' (en pause)';
+    const initial = dt ? (dt.kind === 'watch' ? fmtUp(dRemaining(dt)) : fmt(dRemaining(dt))) : (k === 'watch' ? '0:00' : fmt((k === 'limit' ? effLimit(inst, def) : def.hold) * 1000));
+    timerBox = `<div class="timer-box"><span class="t" data-dtimer="${i}">${initial}</span><span class="lbl">${esc(lbl)}</span>${done ? '' : btns}</div>`;
+  }
+
+  let consBox = '';
+  if (inst.constraint) {
+    const c = CONSTRAINTS[inst.constraint.key];
+    consBox = `<div class="cons-box" data-cons-box="${i}"><b>Contrainte : ${esc(c ? c.label : inst.constraint.key)}</b> — ${esc(inst.constraint.detail)} <span class="muted">(+${S.game.constraintBonus} point)</span></div>`;
+  }
+
+  let penalty = '';
+  if (def.penalty) {
+    penalty = `<div class="steppers" style="margin-top:8px">${stepper(`pen:${i}`, def.penalty.label, `+${def.penalty.sips} chacun`, inst.penaltyCount)}</div>`;
+  }
+
+  const chips = [
+    ...inst.draws.map((d) => `<span class="chip ${d.rare ? 'pink' : ''}">${esc(d.label)} : ${esc(d.value)}${d.rare ? ' (rare)' : ''}</span>`),
+    def.distance && /\{distance\}/.test(def.text || '') ? `<span class="chip muted">${esc(def.distance)}</span>` : '',
+    timerChip(inst, def),
+  ].join('');
+
+  const actions = done
+    ? `<button class="btn ghost sm" data-act="undo" data-i="${i}">Annuler la validation</button>`
+    : `<button class="btn primary" data-act="success" data-i="${i}">Réussi ✓</button>
+       ${!inst.constraint && consAvail && !inst.timer && !cur.timeUp ? `<button class="btn sm" data-act="cons" data-i="${i}">Contrainte (+${S.game.constraintBonus})</button>` : ''}
+       <button class="btn ghost sm" data-act="reroll" data-i="${i}">${rerollLabel}</button>`;
+
+  return `
+    <article class="defi ${done ? 'done' : ''}" data-card="${i}">
+      <div class="head">
+        <span class="num">${i + 1}</span>
+        <span class="title" data-title="${i}">${esc(def.name)}</span>
+        ${done ? `<span class="pts">+${inst.points} pt${inst.points > 1 ? 's' : ''}</span>` : ''}
+      </div>
+      <div>${chips}</div>
+      <p class="text">${esc(defiText(def))}</p>
+      ${consBox}
+      ${timerBox}
+      ${penalty}
+      <div class="actions">${actions}</div>
+    </article>`;
+}
+
+function sumRow(label, value, cls = '') {
+  return `<tr class="${cls}"><td>${label}</td><td>${value}</td></tr>`;
+}
+
+function renderSummary() {
+  const cur = G.current;
+  const r = computeTurn(cur);
+  const meName = esc(me().name);
+  const opName = esc(op().name);
+  const rowsMe = [
+    sumRow(`Défis réussis : ${r.successes}/${r.total}, soit ${plural(r.points, 'point')} sur ${r.debt}`, r.rest ? `+${r.rest}` : '0'),
+    ...r.baseLines.map((l) => sumRow(`${esc(l.label)} × ${l.count}`, `+${l.total}`)),
+    ...r.penLines.map((l) => sumRow(`${esc(l.label)} × ${l.count}`, `+${l.total}`)),
+    r.paid ? sumRow(`Relances payantes × ${cur.paidRerolls}`, `+${r.paid}`) : '',
+    sumRow(`Total pour ${meName}`, gorgees(r.me), 'total'),
+  ].join('');
+  const rowsOp = [
+    sumRow(`Points au-delà de ${r.debt}`, r.over ? `+${r.over}` : '0'),
+    cur.events ? sumRow(`Événements aléatoires × ${cur.events}`, `+${r.events}`) : '',
+    sumRow(`Total pour ${opName}`, gorgees(r.op), 'total'),
+  ].join('');
+  return `
+    <h2>Bilan du tour ${G.turn}</h2>
+    <div class="duo">
+      <div class="card drink-big"><div class="n me">${r.me}</div><div>${meName} boit</div></div>
+      <div class="card drink-big"><div class="n op">${r.op}</div><div>${opName} boit</div></div>
+    </div>
+    <div class="card"><h3>${meName}</h3><table class="sum">${rowsMe}</table></div>
+    <div class="card"><h3>${opName}</h3><table class="sum">${rowsOp}</table></div>
+    ${cur.drunk > 0 ? '<div class="card note"><strong>Personnage ivre :</strong> rechargez la sauvegarde avant le tour suivant.</div>' : ''}
+    <div class="stack">
+      <button class="btn primary block big" data-act="next-turn">Tour suivant : ${opName} joue</button>
+      <button class="btn block" data-act="back-to-play">Revenir au tour (corriger)</button>
+      <button class="btn ghost block" data-act="finish-game">Finir la partie</button>
+    </div>`;
+}
+
+function renderEnd() {
+  const [a, b] = G.players;
+  const winner = a.totals.sips === b.totals.sips ? null : (a.totals.sips > b.totals.sips ? a : b);
+  const playerCard = (p) => `
+    <div class="card">
+      <h3>${esc(p.name)}</h3>
+      <div class="drink-big"><div class="n ${p === a ? 'me' : 'op'}">${p.totals.sips}</div><div>gorgées bues</div></div>
+      <table class="sum">
+        ${sumRow('Tours joués', p.totals.turns)}
+        ${sumRow('Défis réussis', p.totals.defis)}
+        ${sumRow('Étoiles blanches', p.totals.etoiles)}
+        ${sumRow('Morts', p.totals.morts)}
+      </table>
+    </div>`;
+  const hist = G.history.map((h) => `<tr><td>Tour ${h.turn} · ${esc(G.players[h.player].name)} (${h.successes}/${h.total})</td><td>${h.me} / ${h.op}</td></tr>`).join('');
+  return `
+    <h2>Bilan de la soirée</h2>
+    <p class="center">${winner ? `C'est <b>${esc(winner.name)}</b> qui a le plus bu ce soir.` : 'Égalité parfaite !'}</p>
+    <div class="duo">${playerCard(a)}${playerCard(b)}</div>
+    ${hist ? `<div class="card"><h3>Tour par tour</h3><p class="small muted">Gorgées du joueur actif / de l'arbitre</p><table class="sum">${hist}</table></div>` : ''}
+    <div class="card note"><strong>Fin de partie :</strong> rechargez la sauvegarde faite avant de jouer.</div>
+    <div class="stack">
+      <button class="btn primary block big" data-act="rematch">Revanche (mêmes joueurs)</button>
+      <button class="btn ghost block" data-act="close-game">Retour à l'accueil</button>
+    </div>`;
+}
+
+/* ---- Liste des défis ---- */
+function renderDefis() {
+  const groups = CATEGORIES.map((cat, ci) => {
+    const list = S.defis.filter((d) => d.cat === ci);
+    if (!list.length) return '';
+    return `<h3>${esc(cat)} (${list.length})</h3>` + list.map((d) => {
+      const k = timerKind(d);
+      const chips = [
+        ...(d.draws || []).map((w) => `<span class="chip">${esc(DICE[w] ? DICE[w].label : (S.wheels[w] ? S.wheels[w].label : w))}</span>`),
+        k === 'limit' ? `<span class="chip orange">Temps limite ${fmtS(d.time)}</span>` : '',
+        k === 'hold' ? `<span class="chip orange">À tenir ${fmtS(d.hold)}</span>` : '',
+        k === 'watch' ? '<span class="chip orange">Chrono libre</span>' : '',
+        d.enabled === false ? '<span class="chip muted">désactivé</span>' : '',
+      ].join('');
+      const cons = (d.cons || []).map((c) => CONSTRAINTS[c] ? CONSTRAINTS[c].label : c).join(', ') || 'aucune';
+      return `<div class="card" style="${d.enabled === false ? 'opacity:.5' : ''}">
+        <b>${esc(d.name)}</b><div>${chips}</div>
+        <p>${esc(defiText(d))}</p>
+        <p class="small muted">Contraintes possibles : ${esc(cons)}</p>
+      </div>`;
+    }).join('');
+  }).join('');
+  return `<h2>Les défis</h2><p class="small muted">Modifiables dans les réglages.</p>${groups}`;
+}
+
+/* ---- Règles ---- */
+function renderRules() {
+  const n = Math.max(2, +S.game.defisPerTurn || 6);
+  const debt = Math.floor(n / 2);
+  const rows = [];
+  for (let p = 0; p <= n; p++) {
+    const res = p < debt ? `Le joueur boit ${debt - p}` : p === debt ? 'Personne ne boit' : `L'arbitre boit ${p - debt}`;
+    rows.push(sumRow(`${plural(p, 'point')}`, res));
+  }
+  return `
+    <h2>Les règles</h2>
+    <div class="card">
+      <p>Chacun son tour, le joueur actif a <b>${S.game.turnMinutes} minutes</b> pour réussir un maximum de ses <b>${n} défis</b>, tirés au sort. L'autre arbitre : il valide, gère les chronos et désigne les cibles.</p>
+      <p>Les défis se font dans l'ordre qu'on veut. Un défi raté peut être retenté tant que le chrono tourne.</p>
+    </div>
+    <h3>Le compteur</h3>
+    <div class="card">
+      <p>Le joueur part avec ${gorgees(debt)} à boire. Chaque défi réussi rapporte 1 point, plus ${S.game.constraintBonus} avec une contrainte, plus le bonus d'ivresse.</p>
+      <table class="sum">${rows.join('')}</table>
+      <p class="small muted">Au-delà de ${n} points, l'arbitre boit 1 gorgée de plus par point.</p>
+    </div>
+    <h3>Gorgées de base</h3>
+    <div class="card"><table class="sum">${S.sips.map((s) => sumRow(esc(s.label), `+${s.value}`)).join('')}</table>
+      <p class="small muted">Seules les étoiles blanches comptent, y compris quand une rouge redevient blanche. À boire à la fin du tour, ou sur le moment si on préfère. Pas de plafond.</p></div>
+    <h3>Contraintes</h3>
+    <div class="card">
+      <p>Avant un défi, le joueur peut tirer une contrainte parmi celles compatibles. Réussi avec, le défi rapporte +${S.game.constraintBonus} point.</p>
+      <table class="sum">${Object.values(CONSTRAINTS).map((c) => sumRow(esc(c.label), `<span class="muted" style="font-weight:400">${esc(c.desc)}</span>`)).join('')}</table>
+    </div>
+    <h3>Le reste</h3>
+    <div class="card">
+      <p><b>Relances :</b> ${S.game.freeRerolls} gratuite par tour, puis +${S.game.paidRerollSips} gorgée par relance si l'autre est d'accord.</p>
+      <p><b>Ivresse :</b> vers 3 verres dans le jeu, +${S.game.drunkBonus1} par défi réussi ; vers 6 verres, +${S.game.drunkBonus2}. Changer pour l'autre personnage, sobre, annule le bonus. Personnage encore ivre en fin de tour : on recharge la sauvegarde.</p>
+      <p><b>Événement aléatoire :</b> si on tombe dessus par hasard et qu'on va au bout, l'arbitre boit ${S.game.eventSips}.</p>
+      <p><b>Pénalités :</b> Circulation normale, +2 à chaque échec. Feux rouges, +1 par feu grillé.</p>
+      <p><b>Sauvegarde :</b> sauvegarde manuelle avant de jouer, rechargée à la fin.</p>
+    </div>`;
+}
+
+/* ---- Réglages ---- */
+function numField(label, path, value, min = 0, step = 1) {
+  return `<label class="field"><span>${esc(label)}</span><input type="number" inputmode="decimal" min="${min}" step="${step}" data-set="${path}" value="${esc(value)}"></label>`;
+}
+
+function renderSettings() {
+  const g = S.game;
+  const wheels = Object.entries(S.wheels).map(([k, w]) => `
+    <details class="set"><summary>${esc(w.label)} ${w.provisional ? '<span class="chip orange">à vérifier en jeu</span>' : ''}<span class="chip muted">${w.items.length}</span></summary>
+      <div class="inner"><textarea data-wheel="${k}" aria-label="Cases de la roue ${esc(w.label)}">${esc(w.items.join('\n'))}</textarea></div>
+    </details>`).join('');
+
+  const defis = CATEGORIES.map((cat, ci) => {
+    const list = S.defis.filter((d) => d.cat === ci);
+    return `<h3>${esc(cat)}</h3>` + list.map((d) => `
+      <details class="set"><summary>${d.enabled === false ? '<span class="chip muted">off</span>' : ''}${esc(d.name)}</summary>
+        <div class="inner">
+          <label class="check"><input type="checkbox" data-defi="${d.id}" data-field="enabled" ${d.enabled === false ? '' : 'checked'}> Défi actif (peut être tiré)</label>
+          <label class="field"><span>Nom</span><input type="text" data-defi="${d.id}" data-field="name" value="${esc(d.name)}"></label>
+          <label class="field"><span>Texte (écrire {distance} pour insérer la distance)</span><textarea data-defi="${d.id}" data-field="text">${esc(d.text)}</textarea></label>
+          <div class="grid2">
+            <label class="field"><span>Distance</span><input type="text" data-defi="${d.id}" data-field="distance" value="${esc(d.distance || '')}" placeholder="aucune"></label>
+            <label class="field"><span>Temps limite (s)</span><input type="number" min="0" data-defi="${d.id}" data-field="time" value="${esc(d.time || '')}" placeholder="aucun" ${d.watch ? 'disabled' : ''}></label>
+            <label class="field"><span>Durée à tenir (s)</span><input type="number" min="0" data-defi="${d.id}" data-field="hold" value="${esc(d.hold || '')}" placeholder="aucune" ${d.watch ? 'disabled' : ''}></label>
+          </div>
+          <p class="small muted">Contraintes compatibles</p>
+          <div class="cons-grid">${Object.entries(CONSTRAINTS).map(([ck, c]) => `<label class="check small"><input type="checkbox" data-defi-cons="${d.id}" data-cons="${ck}" ${(d.cons || []).includes(ck) ? 'checked' : ''}> ${esc(c.label)}</label>`).join('')}</div>
+        </div>
+      </details>`).join('');
+  }).join('');
+
+  return `
+    <h2>Réglages</h2>
+    <p class="small muted">Les changements sont enregistrés tout de suite sur ce téléphone.</p>
+
+    <details class="set" open><summary>Partie</summary><div class="inner">
+      <div class="grid2">
+        ${numField('Durée du tour (min)', 'turnMinutes', g.turnMinutes, 1)}
+        <label class="field"><span>Défis par tour</span><select data-set="defisPerTurn">${[4, 6, 8].map((v) => `<option value="${v}" ${+g.defisPerTurn === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        ${numField('Relances gratuites', 'freeRerolls', g.freeRerolls)}
+        ${numField('Relance payante (gorgées)', 'paidRerollSips', g.paidRerollSips)}
+        ${numField('Bonus contrainte', 'constraintBonus', g.constraintBonus)}
+        ${numField('Événement aléatoire (gorgées)', 'eventSips', g.eventSips)}
+        ${numField('Ivresse palier 1', 'drunkBonus1', g.drunkBonus1)}
+        ${numField('Ivresse palier 2', 'drunkBonus2', g.drunkBonus2)}
+      </div>
+      <label class="check"><input type="checkbox" data-set="sound" ${g.sound ? 'checked' : ''}> Son à la fin des chronos</label>
+      <button type="button" class="btn sm" data-act="test-sound">Tester le son</button>
+      <label class="check"><input type="checkbox" data-set="vibrate" ${g.vibrate ? 'checked' : ''}> Vibreur</label>
+      <label class="check"><input type="checkbox" data-set="wakeLock" ${g.wakeLock ? 'checked' : ''}> Garder l'écran allumé pendant le chrono</label>
+    </div></details>
+
+    <details class="set"><summary>Gorgées de base</summary><div class="inner"><div class="grid2">
+      ${S.sips.map((s) => `<label class="field"><span>${esc(s.label)}</span><input type="number" min="0" data-sip="${s.id}" value="${s.value}"></label>`).join('')}
+    </div></div></details>
+
+    <h3>Roues</h3>
+    <p class="small muted">Une case par ligne. Un « ! » devant une case la rend rare (3 fois moins probable).</p>
+    ${wheels}
+
+    <h3>Défis</h3>
+    ${defis}
+
+    <h3>Sauvegarde des réglages</h3>
+    <div class="stack">
+      <button class="btn block" data-act="export">Exporter les réglages</button>
+      <button class="btn block" data-act="import">Importer des réglages</button>
+      <button class="btn danger block" data-act="reset-settings">Revenir aux valeurs des règles officielles</button>
+      ${G ? '<button class="btn danger block" data-act="clear-game">Effacer la partie en cours</button>' : ''}
+    </div>
+    <p class="small muted center" style="margin-top:20px">Leonida Shots ${APP_VERSION}</p>`;
+}
+
+/* ---------------- Mise à jour des chronos ---------------- */
+
+function updateTimers() {
+  if (!G || !G.current || G.phase !== 'play' || view !== 'game') return;
+  const cur = G.current;
+  const el = $('[data-gtimer]');
+  if (el) {
+    const rem = gRemaining();
+    el.textContent = fmt(rem);
+    el.classList.toggle('warn', rem <= 60000 && rem > 0);
+    el.classList.toggle('over', cur.timeUp);
+  }
+  cur.defis.forEach((inst, i) => {
+    const dt = inst.timer;
+    const e = $(`[data-dtimer="${i}"]`);
+    if (!dt || !e) return;
+    e.textContent = dt.kind === 'watch' ? fmtUp(dRemaining(dt)) : fmt(dRemaining(dt));
+  });
+}
+
+setInterval(() => {
+  if (!G || !G.current || G.phase !== 'play') return;
+  const cur = G.current;
+  let changed = false;
+  if (cur.timer.running && gRemaining() <= 0) {
+    cur.timer.running = false;
+    cur.timer.remaining = 0;
+    cur.timer.endAt = null;
+    cur.timeUp = true;
+    for (const inst of cur.defis) {
+      if (inst.timer && inst.timer.running && inst.timer.kind !== 'watch') { inst.timer.running = false; inst.timer.finished = true; }
+    }
+    wakeLockOff();
+    alarmLong();
+    announce('Temps écoulé ! Fin du tour.');
+    changed = true;
+  }
+  cur.defis.forEach((inst) => {
+    const dt = inst.timer;
+    if (dt && dt.running && dt.kind !== 'watch' && Date.now() >= dt.endAt) {
+      dt.running = false;
+      dt.finished = true;
+      dt.remaining = 0;
+      if (!changed) alarmShort();
+      const def = defById(inst.id);
+      announce(`${def ? def.name : 'Défi'} : ${dt.kind === 'hold' ? 'durée tenue' : 'temps écoulé'}.`);
+      changed = true;
+    }
+  });
+  if (changed) { saveGame(); if (view === 'game') render(); } else updateTimers();
+}, 250);
+
+/* ---------------- Animations de tirage ---------------- */
+
+function shuffleText(el, pool, duration, finalText) {
+  if (!el || reducedMotion()) { if (el) el.textContent = finalText; return; }
+  el.classList.add('shuffling');
+  const iv = setInterval(() => { el.textContent = pool[rand(pool.length)]; }, 70);
+  setTimeout(() => { clearInterval(iv); el.textContent = finalText; el.classList.remove('shuffling'); }, duration);
+}
+
+function animateDraw(indices) {
+  const names = S.defis.filter((d) => d.enabled !== false).map((d) => d.name);
+  indices.forEach((i, n) => {
+    const card = $(`[data-card="${i}"]`);
+    const title = $(`[data-title="${i}"]`);
+    if (!card || !title) return;
+    if (!reducedMotion()) { card.classList.add('reveal'); card.style.animationDelay = `${n * 90}ms`; }
+    shuffleText(title, names, 500 + n * 170, title.textContent);
+  });
+}
+
+/* ---------------- Actions ---------------- */
+
+const actions = {
+  go: (el) => go(el.dataset.view),
+
+  async draw() {
+    G.current = newTurn();
+    G.phase = 'play';
+    saveGame();
+    render();
+    animateDraw(G.current.defis.map((_, i) => i));
+    announce(`${G.current.defis.length} défis tirés.`);
+  },
+
+  'g-start'() { unlockAudio(); gStart(); saveGame(); render(); },
+  'g-pause'() { gPause(); saveGame(); render(); },
+
+  success(el) {
+    const inst = G.current.defis[+el.dataset.i];
+    const drunkBonus = G.current.drunk === 2 ? +S.game.drunkBonus2 : G.current.drunk === 1 ? +S.game.drunkBonus1 : 0;
+    inst.points = 1 + (inst.constraint ? +S.game.constraintBonus : 0) + drunkBonus;
+    inst.status = 'done';
+    if (inst.timer && inst.timer.running) {
+      if (inst.timer.kind === 'watch') inst.timer.elapsed = Date.now() - inst.timer.startAt;
+      else inst.timer.remaining = Math.max(0, inst.timer.endAt - Date.now());
+      inst.timer.running = false;
+    }
+    tick();
+    saveGame();
+    render();
+    const def = defById(inst.id);
+    announce(`${def.name} réussi, +${inst.points}.`);
+  },
+
+  undo(el) {
+    const inst = G.current.defis[+el.dataset.i];
+    inst.status = 'todo';
+    inst.points = 0;
+    saveGame();
+    render();
+  },
+
+  cons(el) {
+    const i = +el.dataset.i;
+    const inst = G.current.defis[i];
+    const def = defById(inst.id);
+    const list = def.cons || [];
+    if (!list.length || inst.constraint) return;
+    const key = list[rand(list.length)];
+    const c = CONSTRAINTS[key];
+    const detail = c.variants ? `${c.desc} : ${c.variants[rand(c.variants.length)]}` : c.desc;
+    inst.constraint = { key, detail };
+    // un chrono de défi pas encore lancé suit la contrainte Temps ÷2
+    saveGame();
+    render();
+    const box = $(`[data-cons-box="${i}"] b`);
+    if (box) shuffleText(box, list.map((k) => `Contrainte : ${CONSTRAINTS[k].label}`), 650, `Contrainte : ${c.label}`);
+    announce(`Contrainte : ${c.label}.`);
+  },
+
+  async reroll(el) {
+    const i = +el.dataset.i;
+    const cur = G.current;
+    const free = cur.rerolls < (+S.game.freeRerolls || 0);
+    if (!free) {
+      const ok = await confirmBox('Relance payante', `La relance gratuite est déjà utilisée. Celle-ci coûte <b>${gorgees(+S.game.paidRerollSips)}</b> à ${esc(me().name)}, et l'autre joueur doit être d'accord.`, 'Relancer quand même');
+      if (!ok) return;
+      cur.paidRerolls += 1;
+    }
+    const exclude = cur.defis.map((d) => d.id);
+    const [def] = pickDefis(1, exclude);
+    if (!def) {
+      await modal({ title: 'Plus de défi disponible', html: '<p>Tous les défis actifs sont déjà dans la liste.</p>', actions: [{ label: 'OK', value: true, cls: 'primary' }] });
+      if (!free) cur.paidRerolls -= 1;
+      return;
+    }
+    cur.rerolls += 1;
+    cur.defis[i] = newInstance(def);
+    saveGame();
+    render();
+    animateDraw([i]);
+  },
+
+  'd-start'(el) {
+    unlockAudio();
+    const i = +el.dataset.i;
+    const cur = G.current;
+    const inst = cur.defis[i];
+    const def = defById(inst.id);
+    const k = timerKind(def);
+    const now = Date.now();
+    if (k === 'watch') { inst.timer = { kind: 'watch', startAt: now, running: true, elapsed: 0 }; }
+    else {
+      const full = (k === 'limit' ? effLimit(inst, def) : def.hold) * 1000;
+      let dur = full;
+      let capped = false;
+      if (cur.timer.started && !cur.timeUp) {
+        const g = gRemaining();
+        if (g < dur) { dur = g; capped = true; }
+      }
+      inst.timer = { kind: k, duration: dur, remaining: dur, endAt: now + dur, running: !!cur.timer.running || !cur.timer.started, finished: false, capped };
+      if (!inst.timer.running) { inst.timer.pausedByGeneral = true; inst.timer.endAt = null; }
+    }
+    saveGame();
+    render();
+  },
+
+  'd-stop'(el) {
+    const inst = G.current.defis[+el.dataset.i];
+    const dt = inst.timer;
+    if (!dt) return;
+    if (dt.kind === 'watch') dt.elapsed = Date.now() - dt.startAt;
+    else dt.remaining = Math.max(0, dt.endAt - Date.now());
+    dt.running = false;
+    saveGame();
+    render();
+  },
+
+  'd-reset'(el) {
+    G.current.defis[+el.dataset.i].timer = null;
+    saveGame();
+    render();
+  },
+
+  step(el) {
+    const key = el.dataset.key;
+    const d = +el.dataset.d;
+    const cur = G.current;
+    if (key === 'event') cur.events = Math.max(0, cur.events + d);
+    else if (key.startsWith('sip:')) {
+      const id = key.slice(4);
+      cur.base[id] = Math.max(0, (cur.base[id] || 0) + d);
+    } else if (key.startsWith('pen:')) {
+      const inst = cur.defis[+key.slice(4)];
+      inst.penaltyCount = Math.max(0, inst.penaltyCount + d);
+    }
+    if (d > 0) tick();
+    saveGame();
+    render();
+  },
+
+  drunk(el) {
+    G.current.drunk = +el.dataset.lvl;
+    saveGame();
+    render();
+  },
+
+  async 'end-turn'() {
+    const cur = G.current;
+    const running = cur.timer.running;
+    if (running || !cur.timer.started) {
+      const ok = await confirmBox('Terminer le tour ?', running ? 'Le chrono tourne encore. Terminer le tour maintenant ?' : 'Le chrono n\'a pas été lancé. Terminer le tour quand même ?', 'Terminer le tour');
+      if (!ok) return;
+    }
+    if (cur.timer.running) gPause();
+    wakeLockOff();
+    G.phase = 'summary';
+    saveGame();
+    go('game');
+  },
+
+  'back-to-play'() {
+    G.phase = 'play';
+    saveGame();
+    go('game');
+  },
+
+  'next-turn'() {
+    commitTurn();
+    G.active = 1 - G.active;
+    G.turn += 1;
+    G.phase = 'prep';
+    G.current = null;
+    saveGame();
+    go('game');
+  },
+
+  async 'finish-game'() {
+    const ok = await confirmBox('Finir la partie ?', 'On passe au bilan de la soirée. Pensez à recharger la sauvegarde dans le jeu.', 'Voir le bilan');
+    if (!ok) return;
+    if (G.phase === 'summary') commitTurn();
+    G.phase = 'end';
+    G.current = null;
+    wakeLockOff();
+    saveGame();
+    go('game');
+  },
+
+  rematch() {
+    const names = G.players.map((p) => p.name);
+    newGame(names, true);
+    go('game');
+  },
+
+  'close-game'() {
+    G = null;
+    saveGame();
+    go('home');
+  },
+
+  'test-sound'() { unlockAudio(); const s = S.game.sound; S.game.sound = true; alarmShort(); S.game.sound = s; },
+
+  async export() {
+    const json = JSON.stringify({ app: 'leonida-shots', version: APP_VERSION, settings: S });
+    await modal({
+      title: 'Exporter les réglages',
+      html: `<p class="small muted">Copiez ce texte et gardez-le : il permet de remettre vos réglages sur un autre téléphone.</p><textarea id="exp-text" readonly style="min-height:160px">${esc(json)}</textarea>`,
+      actions: [
+        { label: 'Copier', cls: 'primary', value: (m) => { const t = $('#exp-text', m); t.select(); if (navigator.clipboard) navigator.clipboard.writeText(t.value).catch(() => document.execCommand('copy')); else document.execCommand('copy'); announce('Réglages copiés.'); return undefined; } },
+        { label: 'Fermer', value: true, cls: 'ghost' },
+      ],
+    });
+  },
+
+  async import() {
+    const res = await modal({
+      title: 'Importer des réglages',
+      html: '<p class="small muted">Collez ici le texte exporté.</p><textarea id="imp-text" style="min-height:160px"></textarea>',
+      actions: [
+        { label: 'Importer', cls: 'primary', value: (m) => $('#imp-text', m).value },
+        { label: 'Annuler', value: null, cls: 'ghost' },
+      ],
+    });
+    if (!res) return;
+    try {
+      const parsed = JSON.parse(res);
+      S = mergeSettings(parsed.settings || parsed);
+      saveSettings();
+      render();
+      announce('Réglages importés.');
+    } catch (e) {
+      await modal({ title: 'Texte illisible', html: '<p>Ce texte ne correspond pas à des réglages exportés.</p>', actions: [{ label: 'OK', value: true, cls: 'primary' }] });
+    }
+  },
+
+  async 'reset-settings'() {
+    const ok = await confirmBox('Revenir aux valeurs officielles ?', 'Tous vos réglages (roues, défis, distances, gorgées) seront remplacés par les valeurs des règles officielles.', 'Réinitialiser', 'danger');
+    if (!ok) return;
+    S = defaultSettings();
+    saveSettings();
+    render();
+  },
+
+  async 'clear-game'() {
+    const ok = await confirmBox('Effacer la partie ?', 'La partie en cours et son bilan seront perdus.', 'Effacer', 'danger');
+    if (!ok) return;
+    G = null;
+    saveGame();
+    render();
+  },
+};
+
+document.addEventListener('click', (e) => {
+  if (e.target.closest('#modal-root')) return;
+  const el = e.target.closest('[data-act]');
+  if (!el || el.disabled) return;
+  const fn = actions[el.dataset.act];
+  if (fn) fn(el);
+});
+
+document.addEventListener('pointerdown', unlockAudio, { passive: true });
+
+document.addEventListener('submit', (e) => {
+  if (e.target.id !== 'new-game-form') return;
+  e.preventDefault();
+  const n1 = $('#name1').value.trim() || 'Joueur 1';
+  const n2 = $('#name2').value.trim() || 'Joueur 2';
+  const randomStart = $('#random-start').checked;
+  const start = async () => {
+    if (G) {
+      const ok = await confirmBox('Nouvelle partie ?', 'Une partie est déjà en cours. Elle sera remplacée.', 'Nouvelle partie', 'danger');
+      if (!ok) return;
+    }
+    newGame([n1, n2], randomStart);
+    go('game');
+    if (randomStart) announce(`${me().name} commence.`);
+  };
+  start();
+});
+
+/* ---- Saisie des réglages ---- */
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (view !== 'settings') return;
+  if (el.dataset.set) {
+    const k = el.dataset.set;
+    if (el.type === 'checkbox') S.game[k] = el.checked;
+    else {
+      const v = +el.value;
+      if (!Number.isFinite(v) || v < 0 || (k === 'turnMinutes' && v < 1)) { el.value = S.game[k]; return; }
+      S.game[k] = v;
+    }
+  } else if (el.dataset.sip) {
+    const s = S.sips.find((x) => x.id === el.dataset.sip);
+    const v = +el.value;
+    if (!Number.isFinite(v) || v < 0) { el.value = s.value; return; }
+    s.value = v;
+  } else if (el.dataset.wheel) {
+    const items = el.value.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (!items.length) { el.value = S.wheels[el.dataset.wheel].items.join('\n'); return; }
+    S.wheels[el.dataset.wheel].items = items;
+  } else if (el.dataset.defi) {
+    const d = defById(el.dataset.defi);
+    const f = el.dataset.field;
+    if (f === 'enabled') d.enabled = el.checked;
+    else if (f === 'time' || f === 'hold') {
+      const v = Math.round(+el.value);
+      if (!el.value.trim() || !Number.isFinite(v) || v <= 0) delete d[f]; else d[f] = v;
+    } else if (f === 'distance') {
+      if (el.value.trim()) d.distance = el.value.trim(); else delete d.distance;
+    } else if (f === 'name') {
+      d.name = el.value.trim() || d.name;
+      el.value = d.name;
+    } else d[f] = el.value;
+    d._edited = true;
+  } else if (el.dataset.defiCons) {
+    const d = defById(el.dataset.defiCons);
+    const set = new Set(d.cons || []);
+    if (el.checked) set.add(el.dataset.cons); else set.delete(el.dataset.cons);
+    d.cons = Object.keys(CONSTRAINTS).filter((k) => set.has(k));
+    d._edited = true;
+  } else return;
+  saveSettings();
+});
+
+/* ---- Barre du haut ---- */
+$('#btn-back').addEventListener('click', () => go(mainView()));
+$('#logo').addEventListener('click', () => go(mainView()));
+$('#btn-menu').addEventListener('click', async () => {
+  const items = [
+    G ? { label: G.phase === 'end' ? 'Bilan de la soirée' : 'Partie en cours', value: 'game', cls: 'primary' } : { label: 'Accueil', value: 'home', cls: 'primary' },
+    { label: 'Les règles', value: 'rules' },
+    { label: 'Les défis', value: 'defis' },
+    { label: 'Réglages', value: 'settings' },
+    { label: 'Fermer', value: null, cls: 'ghost' },
+  ];
+  const v = await modal({ title: 'Menu', actions: items });
+  if (v) go(v);
+});
+
+// Si un chrono tournait quand l'appli a été fermée, on reprend là où il en est.
+if (G && G.current && G.current.timer && G.current.timer.running) wakeLockOn();
+
+render();

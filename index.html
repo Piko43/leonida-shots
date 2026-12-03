@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#14002b">
+  <meta name="description" content="Le jeu à boire à deux sur GTA 6 : défis tirés au sort, chronos et compteur de gorgées.">
+  <title>Leonida Shots</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <button class="icon-btn" id="btn-back" aria-label="Retour" hidden>&#8592;</button>
+    <h1 class="logo" id="logo"><span class="logo-a">Leonida</span> <span class="logo-b">Shots</span></h1>
+    <button class="icon-btn" id="btn-menu" aria-label="Menu">&#9776;</button>
+  </header>
+  <main id="app" tabindex="-1"></main>
+  <div id="modal-root"></div>
+  <div id="announcer" class="sr-only" aria-live="polite"></div>
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+    }
+  </script>
+</body>
+</html>
