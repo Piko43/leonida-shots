@@ -7,7 +7,7 @@
    dans le téléphone (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const LS_SETTINGS = 'leonida.settings.v1';
 const LS_GAME = 'leonida.game.v1';
 const LS_NAMES = 'leonida.names.v1';
@@ -41,14 +41,28 @@ function fmtS(sec) {
 
 /* ---------------- Réglages ---------------- */
 
-const DEFI_EDITABLE = ['name', 'text', 'distance', 'time', 'hold', 'cons', 'enabled'];
+// Règles officielles : seuls l'activation, les distances et les temps se règlent.
+// Les noms, textes et contraintes compatibles restent ceux des règles.
+const DEFI_EDITABLE = ['distance', 'time', 'hold', 'enabled'];
+
+// Une case de roue : { value, rarity }. Accepte l'ancien format « !Nom » (rare).
+function normItem(raw) {
+  if (raw && typeof raw === 'object') {
+    const value = String(raw.value ?? '').trim();
+    return { value, rarity: RARITY[raw.rarity] ? raw.rarity : 'normal' };
+  }
+  const s = String(raw ?? '').trim();
+  return s.startsWith('!') ? { value: s.slice(1).trim(), rarity: 'rare' } : { value: s, rarity: 'normal' };
+}
 
 function defaultSettings() {
+  const wheels = clone(DEFAULT_WHEELS);
+  for (const w of Object.values(wheels)) w.items = w.items.map(normItem);
   return {
     version: DEFAULTS_VERSION,
     game: clone(DEFAULT_GAME),
     sips: clone(DEFAULT_SIPS),
-    wheels: clone(DEFAULT_WHEELS),
+    wheels,
     defis: DEFAULT_DEFIS.map((d) => ({ ...clone(d), enabled: true })),
   };
 }
@@ -64,20 +78,19 @@ function mergeSettings(raw) {
   });
   for (const k of Object.keys(d.wheels)) {
     const r = raw.wheels && raw.wheels[k];
-    if (r && Array.isArray(r.items) && r.items.length) out.wheels[k] = { ...d.wheels[k], items: r.items.map(String) };
+    if (r && Array.isArray(r.items)) {
+      const items = r.items.map(normItem).filter((i) => i.value);
+      if (items.length) out.wheels[k] = { ...d.wheels[k], items };
+    }
   }
   out.defis = d.defis.map((def) => {
     const r = (raw.defis || []).find((x) => x.id === def.id);
     if (!r) return def;
     const merged = { ...def };
-    for (const f of DEFI_EDITABLE) {
-      if (f in r) merged[f] = r[f];
-      else if (f === 'time' || f === 'hold' || f === 'distance') {
-        // l'utilisateur a pu supprimer un temps : on respecte l'absence si le défi a déjà été réglé
-        if (r._edited) delete merged[f];
-      }
-    }
-    if (r._edited) merged._edited = true;
+    if (typeof r.enabled === 'boolean') merged.enabled = r.enabled;
+    // un temps ou une distance ne se règle que si le défi en a un dans les règles
+    for (const f of ['time', 'hold']) if (def[f] && +r[f] > 0) merged[f] = Math.round(+r[f]);
+    if (def.distance && typeof r.distance === 'string' && r.distance.trim()) merged.distance = r.distance.trim();
     return merged;
   });
   return out;
@@ -111,24 +124,25 @@ const defById = (id) => S.defis.find((d) => d.id === id);
 const me = () => G.players[G.active];
 const op = () => G.players[1 - G.active];
 
-function parseItem(raw) {
-  const s = String(raw).trim();
-  return s.startsWith('!') ? { value: s.slice(1).trim(), rare: true } : { value: s, rare: false };
+function wheelChances(items) {
+  const weights = items.map((i) => (RARITY[i.rarity] || RARITY.normal).weight);
+  const total = sum(weights) || 1;
+  return weights.map((w) => (w / total) * 100);
 }
 
 function spinWheel(key) {
   if (DICE[key]) return { key, label: DICE[key].label, value: String(DICE[key].roll()) };
   const w = S.wheels[key];
-  if (!w || !w.items.length) return { key, label: key, value: '?' };
-  const items = w.items.map(parseItem).filter((i) => i.value);
-  const weights = items.map((i) => (i.rare ? 1 : 3));
+  const items = w ? w.items.map(normItem).filter((i) => i.value) : [];
+  if (!items.length) return { key, label: w ? w.label : key, value: '?' };
+  const weights = items.map((i) => RARITY[i.rarity].weight);
   let r = Math.random() * sum(weights);
   let pick = items[items.length - 1];
   for (let i = 0; i < items.length; i++) {
     r -= weights[i];
     if (r < 0) { pick = items[i]; break; }
   }
-  return { key, label: w.label, value: pick.value, rare: pick.rare };
+  return { key, label: w.label, value: pick.value, rarity: pick.rarity };
 }
 
 function defiText(def) {
@@ -324,13 +338,42 @@ function alarmShort() {
   }
   vibrate([200, 100, 200]);
 }
+// Fin du tour : sirène de police (montée/descente puis « yelp » rapide), puis un coup de basse synthwave.
+function siren(start) {
+  const o = actx.createOscillator();
+  const o2 = actx.createOscillator();
+  const f = actx.createBiquadFilter();
+  const g = actx.createGain();
+  o.type = 'triangle';
+  o2.type = 'sawtooth';
+  f.type = 'lowpass';
+  f.frequency.value = 2600;
+  const lo = 640, hi = 1380;
+  const steps = [];
+  let t = start;
+  for (let i = 0; i < 2; i++) { steps.push([t, lo]); steps.push([t + 0.75, hi]); t += 1.5; }
+  steps.push([t, lo]);
+  for (let i = 0; i < 6; i++) { steps.push([t + 0.09, hi]); steps.push([t + 0.18, lo]); t += 0.18; }
+  for (const osc of [o, o2]) {
+    osc.frequency.setValueAtTime(lo, start);
+    steps.forEach(([at, fr]) => osc.frequency.linearRampToValueAtTime(osc === o2 ? fr * 1.005 : fr, at));
+  }
+  g.gain.setValueAtTime(0.0001, start);
+  g.gain.exponentialRampToValueAtTime(0.16, start + 0.08);
+  g.gain.setValueAtTime(0.16, t - 0.05);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
+  o.connect(f); o2.connect(f); f.connect(g).connect(actx.destination);
+  o.start(start); o2.start(start);
+  o.stop(t + 0.2); o2.stop(t + 0.2);
+  return t;
+}
 function alarmLong() {
   if (S.game.sound) {
     unlockAudio();
     if (actx) {
-      const t = actx.currentTime;
-      for (let i = 0; i < 5; i++) tone(620, t + i * 0.5, 0.45, 0.25, 1240, 'sawtooth');
-      tone(1320, t + 2.6, 0.6, 0.25);
+      const end = siren(actx.currentTime + 0.02);
+      tone(98, end + 0.05, 0.9, 0.3, 46, 'sawtooth');
+      tone(196, end + 0.05, 0.5, 0.12, 98, 'square');
     }
   }
   vibrate([500, 200, 500, 200, 900]);
@@ -476,6 +519,8 @@ function renderPlay() {
   const cur = G.current;
   const r = computeTurn(cur);
   const t = cur.timer;
+  const paused = t.started && !t.running && !cur.timeUp;
+  const pre = !t.started && !cur.timeUp;
   const segs = [];
   for (let i = 0; i < Math.max(cur.defis.length, r.points); i++) {
     segs.push(`<span class="${i < r.points ? (i < cur.debt ? 'on' : 'bonus') : ''}"></span>`);
@@ -484,59 +529,62 @@ function renderPlay() {
   if (cur.timeUp) timerBtn = '<span class="chip orange">Temps écoulé</span>';
   else if (!t.started) timerBtn = `<button class="btn primary" data-act="g-start">Lancer le chrono</button>`;
   else if (t.running) timerBtn = `<button class="btn sm" data-act="g-pause">Pause</button>`;
-  else timerBtn = `<button class="btn cyan sm" data-act="g-start">Reprendre</button>`;
+  else timerBtn = `<button class="btn cyan" data-act="g-start">Reprendre</button>`;
+  const dis = pre ? 'disabled' : '';
 
   return `
     <div class="hud">
       <div class="hud-top">
-        <div class="big-timer" data-gtimer role="timer" aria-label="Temps restant du tour">${fmt(gRemaining())}</div>
+        <div class="big-timer ${paused ? 'paused' : ''}" data-gtimer role="timer" aria-label="Temps restant du tour">${fmt(gRemaining())}</div>
         <div class="grow" style="flex:1;text-align:right">${timerBtn}</div>
       </div>
       <div class="meter" aria-hidden="true">${segs.join('')}</div>
-      <div class="score-line">Points <b>${r.points}</b> / ${cur.debt} · Pour l'instant : ${esc(me().name)} <span class="who-me">${r.me}</span> · ${esc(op().name)} <span class="who-op">${r.op}</span></div>
+      <div class="score-line">Si le tour s'arrêtait : ${esc(me().name)} boit <span class="who-me">${r.me}</span> · ${esc(op().name)} boit <span class="who-op">${r.op}</span></div>
     </div>
     <p class="turn-title">Tour ${G.turn} · <span class="name">${esc(me().name)}</span> joue, ${esc(op().name)} arbitre</p>
     ${cur.timeUp ? '<div class="banner" role="alert">Temps écoulé ! Validez les défis réussis juste avant la sonnerie, puis passez au bilan.</div>' : ''}
-    ${!t.started && !cur.timeUp ? '<p class="small muted">Lisez les défis, utilisez une relance si besoin, puis lancez le chrono.</p>' : ''}
-    <section aria-label="Défis du tour">${cur.defis.map((inst, i) => renderDefiCard(inst, i)).join('')}</section>
+    ${paused ? '<div class="pause-banner" role="status"><span class="pause-icon" aria-hidden="true">❚❚</span> En pause. Reprenez le chrono pour continuer, ou terminez le tour.</div>' : ''}
+    ${pre ? '<p class="small muted">Lisez les défis, tirez une contrainte ou utilisez une relance si besoin, puis lancez le chrono. La validation, les chronos des défis et les compteurs s\'activent au lancement.</p>' : ''}
+    <div class="${paused ? 'locked' : ''}" ${paused ? 'inert' : ''}>
+      <section aria-label="Défis du tour">${cur.defis.map((inst, i) => renderDefiCard(inst, i, pre)).join('')}</section>
 
-    <h3>Ivresse</h3>
-    <div class="segmented" role="group" aria-label="Niveau d'ivresse du personnage">
-      ${['Sobre', `Palier 1 (+${S.game.drunkBonus1})`, `Palier 2 (+${S.game.drunkBonus2})`].map((l, lvl) => `<button type="button" data-act="drunk" data-lvl="${lvl}" aria-pressed="${cur.drunk === lvl}">${l}</button>`).join('')}
-    </div>
-    <p class="small muted">Vers 3 verres dans le jeu pour le palier 1, vers 6 pour le palier 2. Le bonus s'ajoute à chaque défi validé tant que le personnage est ivre.</p>
+      <h3>Ivresse</h3>
+      <div class="segmented" role="group" aria-label="Niveau d'ivresse du personnage">
+        ${['Sobre', `Palier 1 (+${S.game.drunkBonus1})`, `Palier 2 (+${S.game.drunkBonus2})`].map((l, lvl) => `<button type="button" data-act="drunk" data-lvl="${lvl}" aria-pressed="${cur.drunk === lvl}" ${dis}>${l}</button>`).join('')}
+      </div>
+      <p class="small muted">Vers 3 verres dans le jeu pour le palier 1, vers 6 pour le palier 2. Le bonus s'ajoute à chaque défi validé tant que le personnage est ivre.</p>
 
-    <h3>Gorgées de base · ${esc(me().name)}</h3>
-    <div class="steppers">
-      ${S.sips.map((s) => stepper(`sip:${s.id}`, s.label, `+${s.value}`, cur.base[s.id] || 0)).join('')}
-    </div>
-    <h3>Bonus</h3>
-    <div class="steppers">
-      ${stepper('event', 'Événement aléatoire terminé', `+${S.game.eventSips} pour ${esc(op().name)}`, cur.events)}
+      <h3>Gorgées de base · ${esc(me().name)}</h3>
+      <div class="steppers">
+        ${S.sips.map((s) => stepper(`sip:${s.id}`, s.label, `+${s.value}`, cur.base[s.id] || 0, pre)).join('')}
+      </div>
+      <h3>Bonus</h3>
+      <div class="steppers">
+        ${stepper('event', 'Événement aléatoire terminé', `+${S.game.eventSips} pour ${esc(op().name)}`, cur.events, pre)}
+      </div>
     </div>
 
     <button class="btn primary block big" style="margin-top:22px" data-act="end-turn">Terminer le tour</button>`;
 }
 
-function stepper(key, label, val, count) {
+function stepper(key, label, val, count, disabled = false) {
+  const dis = disabled ? 'disabled' : '';
   return `
     <div class="stepper">
-      <button type="button" data-act="step" data-key="${esc(key)}" data-d="-1" aria-label="Retirer : ${esc(label)}">−</button>
+      <button type="button" data-act="step" data-key="${esc(key)}" data-d="-1" aria-label="Retirer : ${esc(label)}" ${dis}>−</button>
       <span class="lbl">${esc(label)} <span class="val">${esc(val)}</span></span>
       <span class="count" aria-live="polite">${count}</span>
-      <button type="button" class="plus" data-act="step" data-key="${esc(key)}" data-d="1" aria-label="Ajouter : ${esc(label)}">+</button>
+      <button type="button" class="plus" data-act="step" data-key="${esc(key)}" data-d="1" aria-label="Ajouter : ${esc(label)}" ${dis}>+</button>
     </div>`;
 }
 
-function timerChip(inst, def) {
-  const k = timerKind(def);
-  if (k === 'limit') return `<span class="chip orange">Temps limite ${fmtS(effLimit(inst, def))}</span>`;
-  if (k === 'hold') return `<span class="chip orange">À tenir ${fmtS(def.hold)}</span>`;
-  if (k === 'watch') return '<span class="chip orange">Chrono libre</span>';
-  return '';
+function drawChip(d) {
+  const rarity = d.rarity || (d.rare ? 'rare' : 'normal');
+  const tag = rarity === 'rare' ? ' (rare)' : rarity === 'peu' ? ' (peu commune)' : '';
+  return `<span class="chip ${rarity !== 'normal' ? 'pink' : ''}">${esc(d.label)} : ${esc(d.value)}${tag}</span>`;
 }
 
-function renderDefiCard(inst, i) {
+function renderDefiCard(inst, i, pre = false) {
   const def = defById(inst.id);
   if (!def) return '';
   const cur = G.current;
@@ -545,13 +593,14 @@ function renderDefiCard(inst, i) {
   const freeLeft = Math.max(0, (+S.game.freeRerolls || 0) - cur.rerolls);
   const rerollLabel = freeLeft > 0 ? `Relancer (gratuit)` : `Relancer (+${S.game.paidRerollSips})`;
   const consAvail = (def.cons || []).length > 0;
+  const dis = pre ? 'disabled' : '';
 
   let timerBox = '';
   if (k) {
     const dt = inst.timer;
     let lbl = k === 'limit' ? 'Temps limite' : k === 'hold' ? 'Durée à tenir' : 'Chrono libre : arrêtez-le à l\'arrivée';
     let btns;
-    if (!dt) btns = `<button class="btn cyan sm" data-act="d-start" data-i="${i}">Lancer</button>`;
+    if (!dt) btns = `<button class="btn cyan sm" data-act="d-start" data-i="${i}" ${dis}>Lancer</button>`;
     else if (dt.running) btns = `<button class="btn sm" data-act="d-stop" data-i="${i}">Arrêter</button>`;
     else btns = `<button class="btn sm" data-act="d-reset" data-i="${i}">Remettre à zéro</button>`;
     if (dt && dt.finished) lbl = k === 'hold' ? 'Tenu jusqu\'au bout !' : 'Temps écoulé';
@@ -570,20 +619,22 @@ function renderDefiCard(inst, i) {
 
   let penalty = '';
   if (def.penalty) {
-    penalty = `<div class="steppers" style="margin-top:8px">${stepper(`pen:${i}`, def.penalty.label, `+${def.penalty.sips} chacun`, inst.penaltyCount)}</div>`;
+    penalty = `<div class="steppers" style="margin-top:8px">${stepper(`pen:${i}`, def.penalty.label, `+${def.penalty.sips} chacun`, inst.penaltyCount, pre)}</div>`;
   }
 
   const chips = [
-    ...inst.draws.map((d) => `<span class="chip ${d.rare ? 'pink' : ''}">${esc(d.label)} : ${esc(d.value)}${d.rare ? ' (rare)' : ''}</span>`),
-    def.distance && /\{distance\}/.test(def.text || '') ? `<span class="chip muted">${esc(def.distance)}</span>` : '',
-    timerChip(inst, def),
+    ...inst.draws.map(drawChip),
+    def.distance && /\{distance\}/.test(def.text || '') ? `<span class="chip">Distance : ${esc(def.distance)}</span>` : '',
   ].join('');
 
+  // Pas de relance tant que le chrono du défi n'a pas été remis à zéro.
+  const rerollBlocked = !!inst.timer || cur.timeUp;
   const actions = done
     ? `<button class="btn ghost sm" data-act="undo" data-i="${i}">Annuler la validation</button>`
-    : `<button class="btn primary" data-act="success" data-i="${i}">Réussi ✓</button>
+    : `<button class="btn primary" data-act="success" data-i="${i}" ${dis}>Réussi ✓</button>
        ${!inst.constraint && consAvail && !inst.timer && !cur.timeUp ? `<button class="btn sm" data-act="cons" data-i="${i}">Contrainte (+${S.game.constraintBonus})</button>` : ''}
-       <button class="btn ghost sm" data-act="reroll" data-i="${i}">${rerollLabel}</button>`;
+       <button class="btn ghost sm" data-act="reroll" data-i="${i}" ${rerollBlocked ? 'disabled' : ''}>${rerollLabel}</button>
+       ${inst.timer && !cur.timeUp ? '<p class="small muted" style="width:100%;margin:0">Relance bloquée tant que le chrono du défi n\'est pas remis à zéro.</p>' : ''}`;
 
   return `
     <article class="defi ${done ? 'done' : ''}" data-card="${i}">
@@ -592,7 +643,7 @@ function renderDefiCard(inst, i) {
         <span class="title" data-title="${i}">${esc(def.name)}</span>
         ${done ? `<span class="pts">+${inst.points} pt${inst.points > 1 ? 's' : ''}</span>` : ''}
       </div>
-      <div>${chips}</div>
+      ${chips ? `<div>${chips}</div>` : ''}
       <p class="text">${esc(defiText(def))}</p>
       ${consBox}
       ${timerBox}
@@ -674,8 +725,9 @@ function renderDefis() {
       const k = timerKind(d);
       const chips = [
         ...(d.draws || []).map((w) => `<span class="chip">${esc(DICE[w] ? DICE[w].label : (S.wheels[w] ? S.wheels[w].label : w))}</span>`),
-        k === 'limit' ? `<span class="chip orange">Temps limite ${fmtS(d.time)}</span>` : '',
-        k === 'hold' ? `<span class="chip orange">À tenir ${fmtS(d.hold)}</span>` : '',
+        d.distance && /\{distance\}/.test(d.text || '') ? `<span class="chip">Distance : ${esc(d.distance)}</span>` : '',
+        k === 'limit' ? `<span class="chip orange">Temps limite : ${fmtS(d.time)}</span>` : '',
+        k === 'hold' ? `<span class="chip orange">À tenir : ${fmtS(d.hold)}</span>` : '',
         k === 'watch' ? '<span class="chip orange">Chrono libre</span>' : '',
         d.enabled === false ? '<span class="chip muted">désactivé</span>' : '',
       ].join('');
@@ -687,7 +739,7 @@ function renderDefis() {
       </div>`;
     }).join('');
   }).join('');
-  return `<h2>Les défis</h2><p class="small muted">Modifiables dans les réglages.</p>${groups}`;
+  return `<h2>Les défis</h2><p class="small muted">Activation, distances et temps réglables dans les réglages.</p>${groups}`;
 }
 
 /* ---- Règles ---- */
@@ -717,7 +769,7 @@ function renderRules() {
     <h3>Contraintes</h3>
     <div class="card">
       <p>Avant un défi, le joueur peut tirer une contrainte parmi celles compatibles. Réussi avec, le défi rapporte +${S.game.constraintBonus} point.</p>
-      <table class="sum">${Object.values(CONSTRAINTS).map((c) => sumRow(esc(c.label), `<span class="muted" style="font-weight:400">${esc(c.desc)}</span>`)).join('')}</table>
+      <ul class="def-list">${Object.values(CONSTRAINTS).map((c) => `<li><b>${esc(c.label)}</b> : ${esc(c.desc)}</li>`).join('')}</ul>
     </div>
     <h3>Le reste</h3>
     <div class="card">
@@ -730,6 +782,36 @@ function renderRules() {
 }
 
 /* ---- Réglages ---- */
+function fmtPct(p) {
+  return `${p < 10 ? p.toFixed(1).replace('.', ',') : Math.round(p)} %`;
+}
+
+function wheelEditor(key) {
+  const w = S.wheels[key];
+  const pct = wheelChances(w.items);
+  const rows = w.items.map((it, i) => `
+    <div class="wheel-row">
+      <input type="text" data-wi="${key}" data-idx="${i}" value="${esc(it.value)}" aria-label="Case ${i + 1} de la roue ${esc(w.label)}">
+      <select data-wr="${key}" data-idx="${i}" aria-label="Rareté de ${esc(it.value)}">
+        ${Object.entries(RARITY).map(([rk, r]) => `<option value="${rk}" ${it.rarity === rk ? 'selected' : ''}>${r.label}</option>`).join('')}
+      </select>
+      <span class="pct">${fmtPct(pct[i])}</span>
+      <button type="button" class="del" data-act="wheel-del" data-key="${key}" data-idx="${i}" aria-label="Supprimer ${esc(it.value)}" ${w.items.length <= 1 ? 'disabled' : ''}>✕</button>
+    </div>`).join('');
+  return `${rows}<button type="button" class="btn sm" data-act="wheel-add" data-key="${key}" style="margin-top:8px">+ Ajouter une case</button>`;
+}
+
+function refreshWheel(key, focusIdx = null) {
+  const box = $(`[data-wheel-box="${key}"]`);
+  if (box) box.innerHTML = wheelEditor(key);
+  const count = $(`[data-wheel-count="${key}"]`);
+  if (count) count.textContent = S.wheels[key].items.length;
+  if (focusIdx !== null) {
+    const inp = $(`[data-wi="${key}"][data-idx="${focusIdx}"]`);
+    if (inp) { inp.focus(); inp.select(); }
+  }
+}
+
 function numField(label, path, value, min = 0, step = 1) {
   return `<label class="field"><span>${esc(label)}</span><input type="number" inputmode="decimal" min="${min}" step="${step}" data-set="${path}" value="${esc(value)}"></label>`;
 }
@@ -737,27 +819,27 @@ function numField(label, path, value, min = 0, step = 1) {
 function renderSettings() {
   const g = S.game;
   const wheels = Object.entries(S.wheels).map(([k, w]) => `
-    <details class="set"><summary>${esc(w.label)} ${w.provisional ? '<span class="chip orange">à vérifier en jeu</span>' : ''}<span class="chip muted">${w.items.length}</span></summary>
-      <div class="inner"><textarea data-wheel="${k}" aria-label="Cases de la roue ${esc(w.label)}">${esc(w.items.join('\n'))}</textarea></div>
+    <details class="set"><summary>${esc(w.label)} ${w.provisional ? '<span class="chip orange">à vérifier en jeu</span>' : ''}<span class="chip muted" data-wheel-count="${k}">${w.items.length}</span></summary>
+      <div class="inner" data-wheel-box="${k}">${wheelEditor(k)}</div>
     </details>`).join('');
 
   const defis = CATEGORIES.map((cat, ci) => {
     const list = S.defis.filter((d) => d.cat === ci);
-    return `<h3>${esc(cat)}</h3>` + list.map((d) => `
+    return `<h3>${esc(cat)}</h3>` + list.map((d) => {
+      const fields = [
+        d.distance !== undefined && /\{distance\}/.test(d.text || '') ? `<label class="field"><span>Distance</span><input type="text" data-defi="${d.id}" data-field="distance" value="${esc(d.distance)}"></label>` : '',
+        d.time ? `<label class="field"><span>Temps limite (s)</span><input type="number" min="1" inputmode="numeric" data-defi="${d.id}" data-field="time" value="${esc(d.time)}"></label>` : '',
+        d.hold ? `<label class="field"><span>Durée à tenir (s)</span><input type="number" min="1" inputmode="numeric" data-defi="${d.id}" data-field="hold" value="${esc(d.hold)}"></label>` : '',
+      ].join('');
+      return `
       <details class="set"><summary>${d.enabled === false ? '<span class="chip muted">off</span>' : ''}${esc(d.name)}</summary>
         <div class="inner">
+          <p class="small muted">${esc(defiText(d))}</p>
           <label class="check"><input type="checkbox" data-defi="${d.id}" data-field="enabled" ${d.enabled === false ? '' : 'checked'}> Défi actif (peut être tiré)</label>
-          <label class="field"><span>Nom</span><input type="text" data-defi="${d.id}" data-field="name" value="${esc(d.name)}"></label>
-          <label class="field"><span>Texte (écrire {distance} pour insérer la distance)</span><textarea data-defi="${d.id}" data-field="text">${esc(d.text)}</textarea></label>
-          <div class="grid2">
-            <label class="field"><span>Distance</span><input type="text" data-defi="${d.id}" data-field="distance" value="${esc(d.distance || '')}" placeholder="aucune"></label>
-            <label class="field"><span>Temps limite (s)</span><input type="number" min="0" data-defi="${d.id}" data-field="time" value="${esc(d.time || '')}" placeholder="aucun" ${d.watch ? 'disabled' : ''}></label>
-            <label class="field"><span>Durée à tenir (s)</span><input type="number" min="0" data-defi="${d.id}" data-field="hold" value="${esc(d.hold || '')}" placeholder="aucune" ${d.watch ? 'disabled' : ''}></label>
-          </div>
-          <p class="small muted">Contraintes compatibles</p>
-          <div class="cons-grid">${Object.entries(CONSTRAINTS).map(([ck, c]) => `<label class="check small"><input type="checkbox" data-defi-cons="${d.id}" data-cons="${ck}" ${(d.cons || []).includes(ck) ? 'checked' : ''}> ${esc(c.label)}</label>`).join('')}</div>
+          ${fields ? `<div class="grid2">${fields}</div>` : ''}
         </div>
-      </details>`).join('');
+      </details>`;
+    }).join('');
   }).join('');
 
   return `
@@ -776,7 +858,7 @@ function renderSettings() {
         ${numField('Ivresse palier 2', 'drunkBonus2', g.drunkBonus2)}
       </div>
       <label class="check"><input type="checkbox" data-set="sound" ${g.sound ? 'checked' : ''}> Son à la fin des chronos</label>
-      <button type="button" class="btn sm" data-act="test-sound">Tester le son</button>
+      <div class="row"><button type="button" class="btn sm" data-act="test-sound" data-kind="defi">Son de fin de défi</button><button type="button" class="btn sm" data-act="test-sound" data-kind="tour">Son de fin de tour</button></div>
       <label class="check"><input type="checkbox" data-set="vibrate" ${g.vibrate ? 'checked' : ''}> Vibreur</label>
       <label class="check"><input type="checkbox" data-set="wakeLock" ${g.wakeLock ? 'checked' : ''}> Garder l'écran allumé pendant le chrono</label>
     </div></details>
@@ -786,10 +868,11 @@ function renderSettings() {
     </div></div></details>
 
     <h3>Roues</h3>
-    <p class="small muted">Une case par ligne. Un « ! » devant une case la rend rare (3 fois moins probable).</p>
+    <p class="small muted">Chaque case a une rareté : <b>Normale</b>, <b>Peu commune</b> (2 fois moins probable) ou <b>Rare</b> (3 fois moins probable). Le pourcentage indique la chance de tomber sur chaque case. Si toutes les cases ont la même rareté, elles ont toutes la même chance.</p>
     ${wheels}
 
     <h3>Défis</h3>
+    <p class="small muted">Ce sont les règles officielles : seuls l'activation, les distances et les temps se règlent.</p>
     ${defis}
 
     <h3>Sauvegarde des réglages</h3>
@@ -1074,7 +1157,28 @@ const actions = {
     go('home');
   },
 
-  'test-sound'() { unlockAudio(); const s = S.game.sound; S.game.sound = true; alarmShort(); S.game.sound = s; },
+  'test-sound'(el) {
+    unlockAudio();
+    const s = S.game.sound;
+    S.game.sound = true;
+    if (el.dataset.kind === 'tour') alarmLong(); else alarmShort();
+    S.game.sound = s;
+  },
+
+  'wheel-add'(el) {
+    const w = S.wheels[el.dataset.key];
+    w.items.push({ value: 'Nouvelle case', rarity: 'normal' });
+    saveSettings();
+    refreshWheel(el.dataset.key, w.items.length - 1);
+  },
+
+  'wheel-del'(el) {
+    const w = S.wheels[el.dataset.key];
+    if (w.items.length <= 1) return;
+    w.items.splice(+el.dataset.idx, 1);
+    saveSettings();
+    refreshWheel(el.dataset.key);
+  },
 
   async export() {
     const json = JSON.stringify({ app: 'leonida-shots', version: APP_VERSION, settings: S });
@@ -1171,30 +1275,31 @@ document.addEventListener('change', (e) => {
     const v = +el.value;
     if (!Number.isFinite(v) || v < 0) { el.value = s.value; return; }
     s.value = v;
-  } else if (el.dataset.wheel) {
-    const items = el.value.split('\n').map((l) => l.trim()).filter(Boolean);
-    if (!items.length) { el.value = S.wheels[el.dataset.wheel].items.join('\n'); return; }
-    S.wheels[el.dataset.wheel].items = items;
+  } else if (el.dataset.wi) {
+    const it = S.wheels[el.dataset.wi].items[+el.dataset.idx];
+    const v = el.value.trim();
+    if (!v) { el.value = it.value; return; }
+    it.value = v;
+  } else if (el.dataset.wr) {
+    const key = el.dataset.wr;
+    S.wheels[key].items[+el.dataset.idx].rarity = RARITY[el.value] ? el.value : 'normal';
+    saveSettings();
+    refreshWheel(key);
+    return;
   } else if (el.dataset.defi) {
     const d = defById(el.dataset.defi);
+    const def0 = DEFAULT_DEFIS.find((x) => x.id === d.id) || {};
     const f = el.dataset.field;
-    if (f === 'enabled') d.enabled = el.checked;
-    else if (f === 'time' || f === 'hold') {
+    if (f === 'enabled') {
+      d.enabled = el.checked;
+      const sum = el.closest('details') && el.closest('details').querySelector('summary');
+      if (sum) sum.innerHTML = `${d.enabled === false ? '<span class="chip muted">off</span>' : ''}${esc(d.name)}`;
+    } else if (f === 'time' || f === 'hold') {
       const v = Math.round(+el.value);
-      if (!el.value.trim() || !Number.isFinite(v) || v <= 0) delete d[f]; else d[f] = v;
+      if (!el.value.trim() || !Number.isFinite(v) || v <= 0) { d[f] = def0[f]; el.value = d[f]; } else d[f] = v;
     } else if (f === 'distance') {
-      if (el.value.trim()) d.distance = el.value.trim(); else delete d.distance;
-    } else if (f === 'name') {
-      d.name = el.value.trim() || d.name;
-      el.value = d.name;
-    } else d[f] = el.value;
-    d._edited = true;
-  } else if (el.dataset.defiCons) {
-    const d = defById(el.dataset.defiCons);
-    const set = new Set(d.cons || []);
-    if (el.checked) set.add(el.dataset.cons); else set.delete(el.dataset.cons);
-    d.cons = Object.keys(CONSTRAINTS).filter((k) => set.has(k));
-    d._edited = true;
+      if (el.value.trim()) d.distance = el.value.trim(); else { d.distance = def0.distance; el.value = d.distance; }
+    } else return;
   } else return;
   saveSettings();
 });

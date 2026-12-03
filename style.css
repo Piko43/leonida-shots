@@ -281,3 +281,38 @@ details.set > .inner { padding: 0 12px 12px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---------- v1.1 ---------- */
+body { overflow-x: hidden; }
+table.sum td:first-child { overflow-wrap: anywhere; }
+
+.def-list { margin: 8px 0 0; padding-left: 18px; }
+.def-list li { margin: 6px 0; }
+
+.locked {
+  opacity: .32; filter: grayscale(.75);
+  pointer-events: none; user-select: none;
+  transition: opacity .2s ease, filter .2s ease;
+}
+.pause-banner {
+  display: flex; align-items: center; gap: 10px;
+  margin: 10px 0; padding: 12px 14px; border-radius: 14px;
+  background: rgba(45, 226, 230, .12); border: 1px solid var(--cyan);
+  color: var(--text); font-weight: 700;
+}
+.pause-icon { color: var(--cyan); font-size: 1.1rem; letter-spacing: -2px; }
+.big-timer.paused { color: var(--muted); text-shadow: none; animation: blink 1.4s steps(2) infinite; }
+
+.stepper button:disabled, .segmented button:disabled { opacity: .4; cursor: not-allowed; }
+
+.wheel-row { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+.wheel-row input[type=text] { flex: 1; min-width: 0; min-height: 42px; padding: 8px 10px; }
+.wheel-row select { width: 118px; min-height: 42px; padding: 8px 6px; font-size: .88rem; }
+.wheel-row .pct { width: 50px; text-align: right; font-size: .85rem; font-weight: 800; color: var(--cyan); font-variant-numeric: tabular-nums; }
+.wheel-row .del {
+  width: 40px; height: 42px; flex: none; border-radius: 10px;
+  border: 1px solid var(--line); background: transparent; color: var(--red); cursor: pointer;
+}
+.wheel-row .del:disabled { opacity: .3; cursor: not-allowed; }
+.hud { background: var(--bg); }
+.wheel-row select { width: 134px; font-size: .84rem; padding: 8px 4px; }

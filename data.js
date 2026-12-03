@@ -1,7 +1,7 @@
 // Valeurs par défaut du jeu, telles que décidées dans les règles officielles.
 // Tout ce qui est ici est modifiable depuis l'écran Réglages de l'appli.
 
-const DEFAULTS_VERSION = 1;
+const DEFAULTS_VERSION = 2;
 
 const CONSTRAINTS = {
   carte:    { label: 'Mini-carte',       desc: 'Mini-carte coupée pendant le défi' },
@@ -45,7 +45,7 @@ const DEFAULT_DEFIS = [
   { id: 'pari-chrono', cat: 1, name: 'Pari chrono', text: 'Annoncer son temps, puis rejoindre un repère à {distance} dans la direction tirée, à 5 s près.', distance: '1 km', watch: true, draws: ['direction'], cons: ['carte', 'frein', 'vehicule', 'main', 'camera'] },
   { id: 'ligne-mire', cat: 1, name: 'Ligne de mire', text: 'Atteindre un bâtiment ou un repère visible que le spectateur montre à l\'écran.', cons: ['carte', 'frein', 'vehicule', 'main', 'camera'] },
   { id: 'creneau', cat: 1, name: 'Créneau', text: 'Se garer proprement sur une place choisie par le spectateur.', cons: ['frein', 'vehicule', 'main', 'camera'] },
-  { id: 'faufilage', cat: 1, name: 'Faufilage', text: 'Dépasser dans la circulation, sans les toucher, le nombre de voitures tiré.', draws: ['d6x3'], cons: ['frein', 'vehicule', 'main', 'camera'] },
+  { id: 'faufilage', cat: 1, name: 'Faufilage', text: 'Dépasser dans la circulation, sans les toucher, le nombre de voitures tiré.', draws: ['voitures'], cons: ['frein', 'vehicule', 'main', 'camera'] },
   { id: 'demi-tour', cat: 1, name: 'Demi-tour propre', text: 'Faire un 180° au frein à main sans rien toucher.', cons: ['vehicule', 'main', 'camera'] },
   { id: 'poids-lourd', cat: 1, name: 'Poids lourd', text: 'Amener un camion ou un bus jusqu\'à un repère à {distance} dans la direction tirée.', distance: '1 km', draws: ['direction'], cons: ['carte', 'frein', 'main', 'camera'] },
   { id: 'grand-plongeon', cat: 1, name: 'Grand plongeon', text: 'Tomber dans l\'eau avec une voiture, en sortir et nager jusqu\'au bord.', cons: ['vehicule', 'main', 'camera'] },
@@ -85,19 +85,26 @@ const DEFAULT_DEFIS = [
   { id: 'crime-parfait', cat: 6, name: 'Crime parfait', text: 'Réussir un braquage ou un vol sans prendre d\'étoile blanche.', cons: ['arme', 'main', 'camera'] },
   { id: 'territoire', cat: 6, name: 'Territoire de gang', text: 'Traverser une zone de gang (marquage jaune) de bout en bout. Une mort dans la zone ne coûte que 1 gorgée.', cons: ['carte', 'arme', 'main', 'camera'] },
   { id: 'bagarre', cat: 6, name: 'Bagarre', text: 'Mettre K.O. à mains nues 2 PNJ, dont le premier est désigné par le spectateur.', cons: ['etoile', 'main', 'camera'] },
-  { id: 'nettoyage', cat: 6, name: 'Nettoyage de zone', text: 'Éliminer le nombre d\'ennemis tiré, puis quitter le secteur. Validé aussi si toute la zone est éliminée avant.', draws: ['d10'], cons: ['main', 'camera'] },
+  { id: 'nettoyage', cat: 6, name: 'Nettoyage de zone', text: 'Éliminer le nombre d\'ennemis tiré, puis quitter le secteur. Validé aussi si toute la zone est éliminée avant.', draws: ['ennemis'], cons: ['main', 'camera'] },
   { id: 'sniper', cat: 6, name: 'Sniper', text: 'Réussir un tir propre à distance.', cons: ['etoile', 'main', 'camera'] },
 
   // Spécial
-  { id: 'circulation', cat: 7, name: 'Circulation normale', text: 'Respecter le code de la route. Quitte ou double : 2 gorgées en plus à chaque échec, on peut retenter.', hold: 60, penalty: { label: 'Échec', sips: 2 }, cons: ['vehicule', 'main', 'camera'] },
+  { id: 'circulation', cat: 7, name: 'Circulation normale', text: 'Respecter le code de la route. 2 gorgées à chaque échec.', hold: 60, penalty: { label: 'Échec', sips: 2 }, cons: ['vehicule', 'main', 'camera'] },
 
   // Selon l'endroit
   { id: 'rencontre', cat: 8, name: 'Rencontre sauvage', text: 'Trouver l\'espèce tirée et la valider avec l\'action Étudier.', draws: ['espece'], cons: ['carte', 'main', 'camera'] },
   { id: 'caresse', cat: 8, name: 'Caresse', text: 'Caresser l\'animal tiré.', draws: ['animal'], cons: [] },
-  { id: 'naturaliste', cat: 8, name: 'Naturaliste', text: 'Étudier le nombre d\'espèces différentes tiré.', draws: ['d6'], cons: ['carte', 'main', 'camera'] },
+  { id: 'naturaliste', cat: 8, name: 'Naturaliste', text: 'Étudier le nombre d\'espèces différentes tiré.', draws: ['especes'], cons: ['carte', 'main', 'camera'] },
 ];
 
-// Un « ! » devant une case la rend rare (3 fois moins probable).
+// Rareté des cases : poids utilisés pour le tirage.
+const RARITY = {
+  normal: { label: 'Normale', weight: 6 },
+  peu:    { label: 'Peu commune', weight: 3 },
+  rare:   { label: 'Rare', weight: 2 },
+};
+
+// Une case écrite « !Nom » est rare.
 const DEFAULT_WHEELS = {
   direction:  { label: 'Direction', items: ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'] },
   vehicule:   { label: 'Type de véhicule', items: ['Berline', 'SUV', 'Sportive', 'Moto', 'Bateau', 'Utilitaire'] },
@@ -113,11 +120,11 @@ const DEFAULT_WHEELS = {
   style:      { label: 'Style de vêtement', items: ['Décontracté', 'Chic', 'Sport', 'Plage'], provisional: true },
 };
 
-// Tirages numériques (dés), non modifiables comme des roues.
+// Tirages de nombres, faits par l'appli.
 const DICE = {
-  d6:   { label: 'Dé à 6 faces', roll: () => 1 + Math.floor(Math.random() * 6) },
-  d6x3: { label: 'Voitures (dé × 3)', roll: () => 3 * (1 + Math.floor(Math.random() * 6)) },
-  d10:  { label: 'Dé à 10 faces', roll: () => 1 + Math.floor(Math.random() * 10) },
+  voitures: { label: 'Voitures à dépasser', roll: () => 3 * (1 + Math.floor(Math.random() * 6)) },
+  especes:  { label: 'Espèces à étudier', roll: () => 1 + Math.floor(Math.random() * 6) },
+  ennemis:  { label: 'Ennemis', roll: () => 1 + Math.floor(Math.random() * 10) },
 };
 
 const DEFAULT_SIPS = [

@@ -1,6 +1,6 @@
 // Service worker : garde l'appli disponible hors ligne.
 // Changer le numéro de version à chaque mise à jour des fichiers.
-const CACHE = 'leonida-shots-1.0.0';
+const CACHE = 'leonida-shots-1.1.0';
 const ASSETS = [
   './',
   './index.html',
