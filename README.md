@@ -23,7 +23,7 @@ L'appli marche hors ligne une fois installée sur le téléphone, et garde la pa
 ## Mettre à jour l'appli
 
 1. Remplace les fichiers modifiés dans le dépôt (Upload files, même noms).
-2. Dans `sw.js`, la ligne `const CACHE = 'leonida-shots-1.0.0';` doit changer de numéro à chaque mise à jour, pour que le téléphone récupère les nouveaux fichiers.
+2. Dans `sw.js`, le texte de la ligne `const CACHE = '...'` doit changer à chaque mise à jour (je m'en occupe dans les versions que je te fournis), pour que le téléphone récupère les nouveaux fichiers.
 3. Sur le téléphone, ouvre l'appli deux fois (la première ouverture télécharge la mise à jour, la seconde l'affiche).
 
 Les réglages modifiés dans l'appli sont gardés lors d'une mise à jour. Pour repartir des valeurs des règles officielles : Réglages → « Revenir aux valeurs des règles officielles ».

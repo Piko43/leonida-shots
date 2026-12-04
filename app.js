@@ -7,7 +7,7 @@
    dans le téléphone (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.0';
 const LS_SETTINGS = 'leonida.settings.v1';
 const LS_GAME = 'leonida.game.v1';
 const LS_NAMES = 'leonida.names.v1';
@@ -18,6 +18,7 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 const rand = (n) => Math.floor(Math.random() * n);
 const sum = (arr) => arr.reduce((a, b) => a + b, 0);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const DRUNK_LABELS = ['Sobre', 'Pompette', 'Bourré'];
 const reducedMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const plural = (n, word) => `${n} ${word}${Math.abs(n) > 1 ? 's' : ''}`;
 const gorgees = (n) => plural(n, 'gorgée');
@@ -338,42 +339,56 @@ function alarmShort() {
   }
   vibrate([200, 100, 200]);
 }
-// Fin du tour : sirène de police (montée/descente puis « yelp » rapide), puis un coup de basse synthwave.
-function siren(start) {
+// Fin du tour : petit « stinger » synthwave, plus long que le son de fin de défi.
+// Deux accords plaqués puis un accord tenu qui s'éteint, posés sur un coup de grosse caisse.
+function kick(start) {
   const o = actx.createOscillator();
-  const o2 = actx.createOscillator();
+  const g = actx.createGain();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(150, start);
+  o.frequency.exponentialRampToValueAtTime(42, start + 0.28);
+  g.gain.setValueAtTime(0.0001, start);
+  g.gain.exponentialRampToValueAtTime(0.55, start + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, start + 0.32);
+  o.connect(g).connect(actx.destination);
+  o.start(start);
+  o.stop(start + 0.35);
+}
+function chord(notes, start, dur, vol, cutoffFrom, cutoffTo) {
   const f = actx.createBiquadFilter();
   const g = actx.createGain();
-  o.type = 'triangle';
-  o2.type = 'sawtooth';
   f.type = 'lowpass';
-  f.frequency.value = 2600;
-  const lo = 640, hi = 1380;
-  const steps = [];
-  let t = start;
-  for (let i = 0; i < 2; i++) { steps.push([t, lo]); steps.push([t + 0.75, hi]); t += 1.5; }
-  steps.push([t, lo]);
-  for (let i = 0; i < 6; i++) { steps.push([t + 0.09, hi]); steps.push([t + 0.18, lo]); t += 0.18; }
-  for (const osc of [o, o2]) {
-    osc.frequency.setValueAtTime(lo, start);
-    steps.forEach(([at, fr]) => osc.frequency.linearRampToValueAtTime(osc === o2 ? fr * 1.005 : fr, at));
-  }
+  f.Q.value = 4;
+  f.frequency.setValueAtTime(cutoffFrom, start);
+  f.frequency.exponentialRampToValueAtTime(cutoffTo, start + dur);
   g.gain.setValueAtTime(0.0001, start);
-  g.gain.exponentialRampToValueAtTime(0.16, start + 0.08);
-  g.gain.setValueAtTime(0.16, t - 0.05);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
-  o.connect(f); o2.connect(f); f.connect(g).connect(actx.destination);
-  o.start(start); o2.start(start);
-  o.stop(t + 0.2); o2.stop(t + 0.2);
-  return t;
+  g.gain.exponentialRampToValueAtTime(vol, start + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+  f.connect(g).connect(actx.destination);
+  for (const n of notes) {
+    for (const detune of [-8, 8]) {
+      const o = actx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.value = n;
+      o.detune.value = detune;
+      o.connect(f);
+      o.start(start);
+      o.stop(start + dur + 0.05);
+    }
+  }
 }
 function alarmLong() {
   if (S.game.sound) {
     unlockAudio();
     if (actx) {
-      const end = siren(actx.currentTime + 0.02);
-      tone(98, end + 0.05, 0.9, 0.3, 46, 'sawtooth');
-      tone(196, end + 0.05, 0.5, 0.12, 98, 'square');
+      const t = actx.currentTime + 0.03;
+      const am = [220, 261.63, 329.63];   // la mineur
+      const f = [174.61, 220, 261.63];    // fa majeur
+      const e = [164.81, 207.65, 246.94]; // mi majeur
+      kick(t); chord(am, t, 0.28, 0.09, 2400, 700);
+      kick(t + 0.36); chord(f, t + 0.36, 0.28, 0.09, 2400, 700);
+      kick(t + 0.72); chord(e, t + 0.72, 1.7, 0.1, 3000, 260);
+      tone(82.41, t + 0.72, 1.6, 0.22, null, 'triangle');
     }
   }
   vibrate([500, 200, 500, 200, 900]);
@@ -510,7 +525,6 @@ function renderPrep() {
     </div>
     ${G.turn === 1 ? '<div class="card note small"><strong>Sauvegarde :</strong> faites une sauvegarde manuelle dans le jeu avant ce premier tour.</div>' : ''}
     <button class="btn primary block big" data-act="draw">Tirer les ${n} défis</button>
-    <p class="small muted center">Objectif : ${Math.floor(n / 2)} points pour ne rien boire. ${S.game.turnMinutes} minutes de jeu.</p>
     ${G.history.length ? totalsLine() : ''}
     ${G.history.length ? '<button class="btn ghost block" data-act="finish-game">Finir la partie</button>' : ''}`;
 }
@@ -521,16 +535,15 @@ function renderPlay() {
   const t = cur.timer;
   const paused = t.started && !t.running && !cur.timeUp;
   const pre = !t.started && !cur.timeUp;
-  const segs = [];
-  for (let i = 0; i < Math.max(cur.defis.length, r.points); i++) {
-    segs.push(`<span class="${i < r.points ? (i < cur.debt ? 'on' : 'bonus') : ''}"></span>`);
-  }
+  const locked = paused || pre;
   let timerBtn;
   if (cur.timeUp) timerBtn = '<span class="chip orange">Temps écoulé</span>';
   else if (!t.started) timerBtn = `<button class="btn primary" data-act="g-start">Lancer le chrono</button>`;
   else if (t.running) timerBtn = `<button class="btn sm" data-act="g-pause">Pause</button>`;
   else timerBtn = `<button class="btn cyan" data-act="g-start">Reprendre</button>`;
-  const dis = pre ? 'disabled' : '';
+  // Barre « qui boit le plus » : part du joueur (rose) contre part de l'arbitre (cyan).
+  const total = r.me + r.op;
+  const meShare = total ? Math.round((r.me / total) * 100) : 50;
 
   return `
     <div class="hud">
@@ -538,29 +551,29 @@ function renderPlay() {
         <div class="big-timer ${paused ? 'paused' : ''}" data-gtimer role="timer" aria-label="Temps restant du tour">${fmt(gRemaining())}</div>
         <div class="grow" style="flex:1;text-align:right">${timerBtn}</div>
       </div>
-      <div class="meter" aria-hidden="true">${segs.join('')}</div>
-      <div class="score-line">Si le tour s'arrêtait : ${esc(me().name)} boit <span class="who-me">${r.me}</span> · ${esc(op().name)} boit <span class="who-op">${r.op}</span></div>
+      <div class="tug ${total ? '' : 'empty'}" aria-hidden="true"><span class="tug-me" style="width:${meShare}%"></span><span class="tug-op" style="width:${100 - meShare}%"></span></div>
+      <div class="score-line"><span>${esc(me().name)} boit <span class="who-me">${r.me}</span></span><span>${esc(op().name)} boit <span class="who-op">${r.op}</span></span></div>
     </div>
     <p class="turn-title">Tour ${G.turn} · <span class="name">${esc(me().name)}</span> joue, ${esc(op().name)} arbitre</p>
     ${cur.timeUp ? '<div class="banner" role="alert">Temps écoulé ! Validez les défis réussis juste avant la sonnerie, puis passez au bilan.</div>' : ''}
     ${paused ? '<div class="pause-banner" role="status"><span class="pause-icon" aria-hidden="true">❚❚</span> En pause. Reprenez le chrono pour continuer, ou terminez le tour.</div>' : ''}
-    ${pre ? '<p class="small muted">Lisez les défis, tirez une contrainte ou utilisez une relance si besoin, puis lancez le chrono. La validation, les chronos des défis et les compteurs s\'activent au lancement.</p>' : ''}
-    <div class="${paused ? 'locked' : ''}" ${paused ? 'inert' : ''}>
-      <section aria-label="Défis du tour">${cur.defis.map((inst, i) => renderDefiCard(inst, i, pre)).join('')}</section>
+    ${pre ? '<div class="pause-banner" role="status"><span class="pause-icon" aria-hidden="true">▶</span> Lisez vos défis, puis lancez le chrono pour commencer.</div>' : ''}
+    <div class="${locked ? 'locked' : ''}" ${locked ? 'inert' : ''}>
+      <section aria-label="Défis du tour">${cur.defis.map((inst, i) => renderDefiCard(inst, i)).join('')}</section>
 
       <h3>Ivresse</h3>
       <div class="segmented" role="group" aria-label="Niveau d'ivresse du personnage">
-        ${['Sobre', `Palier 1 (+${S.game.drunkBonus1})`, `Palier 2 (+${S.game.drunkBonus2})`].map((l, lvl) => `<button type="button" data-act="drunk" data-lvl="${lvl}" aria-pressed="${cur.drunk === lvl}" ${dis}>${l}</button>`).join('')}
+        ${DRUNK_LABELS.map((l, lvl) => `<button type="button" data-act="drunk" data-lvl="${lvl}" aria-pressed="${cur.drunk === lvl}">${l}${lvl ? ` (+${lvl === 1 ? S.game.drunkBonus1 : S.game.drunkBonus2})` : ''}</button>`).join('')}
       </div>
-      <p class="small muted">Vers 3 verres dans le jeu pour le palier 1, vers 6 pour le palier 2. Le bonus s'ajoute à chaque défi validé tant que le personnage est ivre.</p>
+      <p class="small muted">Pompette vers 3 verres dans le jeu, bourré vers 6. Le bonus s'ajoute à chaque défi validé tant que le personnage est ivre.</p>
 
       <h3>Gorgées de base · ${esc(me().name)}</h3>
       <div class="steppers">
-        ${S.sips.map((s) => stepper(`sip:${s.id}`, s.label, `+${s.value}`, cur.base[s.id] || 0, pre)).join('')}
+        ${S.sips.map((s) => stepper(`sip:${s.id}`, s.label, `+${s.value}`, cur.base[s.id] || 0)).join('')}
       </div>
       <h3>Bonus</h3>
       <div class="steppers">
-        ${stepper('event', 'Événement aléatoire terminé', `+${S.game.eventSips} pour ${esc(op().name)}`, cur.events, pre)}
+        ${stepper('event', 'Événement aléatoire terminé', `+${S.game.eventSips} pour ${esc(op().name)}`, cur.events)}
       </div>
     </div>
 
@@ -581,10 +594,19 @@ function stepper(key, label, val, count, disabled = false) {
 function drawChip(d) {
   const rarity = d.rarity || (d.rare ? 'rare' : 'normal');
   const tag = rarity === 'rare' ? ' (rare)' : rarity === 'peu' ? ' (peu commune)' : '';
-  return `<span class="chip ${rarity !== 'normal' ? 'pink' : ''}">${esc(d.label)} : ${esc(d.value)}${tag}</span>`;
+  return `<span class="chip rar-${rarity}">${esc(d.label)} : ${esc(d.value)}${tag}</span>`;
 }
 
-function renderDefiCard(inst, i, pre = false) {
+function pointsDetail(inst) {
+  const b = inst.breakdown;
+  if (!b || inst.points <= 1) return '';
+  const parts = ['Défi +1'];
+  if (b.cons) parts.push(`Contrainte +${b.cons}`);
+  if (b.drunk) parts.push(`${DRUNK_LABELS[b.level] || 'Ivresse'} +${b.drunk}`);
+  return `<p class="pts-detail">${parts.join(' · ')}</p>`;
+}
+
+function renderDefiCard(inst, i) {
   const def = defById(inst.id);
   if (!def) return '';
   const cur = G.current;
@@ -593,22 +615,22 @@ function renderDefiCard(inst, i, pre = false) {
   const freeLeft = Math.max(0, (+S.game.freeRerolls || 0) - cur.rerolls);
   const rerollLabel = freeLeft > 0 ? `Relancer (gratuit)` : `Relancer (+${S.game.paidRerollSips})`;
   const consAvail = (def.cons || []).length > 0;
-  const dis = pre ? 'disabled' : '';
 
   let timerBox = '';
   if (k) {
     const dt = inst.timer;
     let lbl = k === 'limit' ? 'Temps limite' : k === 'hold' ? 'Durée à tenir' : 'Chrono libre : arrêtez-le à l\'arrivée';
     let btns;
-    if (!dt) btns = `<button class="btn cyan sm" data-act="d-start" data-i="${i}" ${dis}>Lancer</button>`;
-    else if (dt.running) btns = `<button class="btn sm" data-act="d-stop" data-i="${i}">Arrêter</button>`;
-    else btns = `<button class="btn sm" data-act="d-reset" data-i="${i}">Remettre à zéro</button>`;
+    if (!dt) btns = `<button class="btn cyan sm" data-act="d-start" data-i="${i}">Lancer</button>`;
+    else if (dt.running) btns = `<button class="btn sm" data-act="d-stop" data-i="${i}">${dt.kind === 'watch' ? 'Arrêter' : 'Pause'}</button>`;
+    else if (dt.finished) btns = `<button class="btn sm" data-act="d-reset" data-i="${i}">Remettre à zéro</button>`;
+    else btns = `<button class="btn cyan sm" data-act="d-resume" data-i="${i}">Reprendre</button><button class="btn ghost sm" data-act="d-reset" data-i="${i}">Zéro</button>`;
     if (dt && dt.finished) lbl = k === 'hold' ? 'Tenu jusqu\'au bout !' : 'Temps écoulé';
     else if (dt && !dt.running && dt.kind === 'watch') lbl = 'Temps réalisé';
+    else if (dt && !dt.running) lbl = 'En pause';
     else if (dt && dt.capped) lbl += ' (limité par le chrono du tour)';
-    else if (dt && dt.pausedByGeneral) lbl += ' (en pause)';
     const initial = dt ? (dt.kind === 'watch' ? fmtUp(dRemaining(dt)) : fmt(dRemaining(dt))) : (k === 'watch' ? '0:00' : fmt((k === 'limit' ? effLimit(inst, def) : def.hold) * 1000));
-    timerBox = `<div class="timer-box"><span class="t" data-dtimer="${i}">${initial}</span><span class="lbl">${esc(lbl)}</span>${done ? '' : btns}</div>`;
+    timerBox = `<div class="timer-box"><span class="t" data-dtimer="${i}">${initial}</span><span class="lbl">${esc(lbl)}</span>${done ? '' : `<span class="tbtns">${btns}</span>`}</div>`;
   }
 
   let consBox = '';
@@ -619,7 +641,7 @@ function renderDefiCard(inst, i, pre = false) {
 
   let penalty = '';
   if (def.penalty) {
-    penalty = `<div class="steppers" style="margin-top:8px">${stepper(`pen:${i}`, def.penalty.label, `+${def.penalty.sips} chacun`, inst.penaltyCount, pre)}</div>`;
+    penalty = `<div class="steppers" style="margin-top:8px">${stepper(`pen:${i}`, def.penalty.label, `+${def.penalty.sips} chacun`, inst.penaltyCount)}</div>`;
   }
 
   const chips = [
@@ -631,7 +653,7 @@ function renderDefiCard(inst, i, pre = false) {
   const rerollBlocked = !!inst.timer || cur.timeUp;
   const actions = done
     ? `<button class="btn ghost sm" data-act="undo" data-i="${i}">Annuler la validation</button>`
-    : `<button class="btn primary" data-act="success" data-i="${i}" ${dis}>Réussi ✓</button>
+    : `<button class="btn primary" data-act="success" data-i="${i}">Réussi ✓</button>
        ${!inst.constraint && consAvail && !inst.timer && !cur.timeUp ? `<button class="btn sm" data-act="cons" data-i="${i}">Contrainte (+${S.game.constraintBonus})</button>` : ''}
        <button class="btn ghost sm" data-act="reroll" data-i="${i}" ${rerollBlocked ? 'disabled' : ''}>${rerollLabel}</button>
        ${inst.timer && !cur.timeUp ? '<p class="small muted" style="width:100%;margin:0">Relance bloquée tant que le chrono du défi n\'est pas remis à zéro.</p>' : ''}`;
@@ -643,6 +665,7 @@ function renderDefiCard(inst, i, pre = false) {
         <span class="title" data-title="${i}">${esc(def.name)}</span>
         ${done ? `<span class="pts">+${inst.points} pt${inst.points > 1 ? 's' : ''}</span>` : ''}
       </div>
+      ${done ? pointsDetail(inst) : ''}
       ${chips ? `<div>${chips}</div>` : ''}
       <p class="text">${esc(defiText(def))}</p>
       ${consBox}
@@ -774,7 +797,7 @@ function renderRules() {
     <h3>Le reste</h3>
     <div class="card">
       <p><b>Relances :</b> ${S.game.freeRerolls} gratuite par tour, puis +${S.game.paidRerollSips} gorgée par relance si l'autre est d'accord.</p>
-      <p><b>Ivresse :</b> vers 3 verres dans le jeu, +${S.game.drunkBonus1} par défi réussi ; vers 6 verres, +${S.game.drunkBonus2}. Changer pour l'autre personnage, sobre, annule le bonus. Personnage encore ivre en fin de tour : on recharge la sauvegarde.</p>
+      <p><b>Ivresse :</b> pompette vers 3 verres dans le jeu, +${S.game.drunkBonus1} par défi réussi ; bourré vers 6 verres, +${S.game.drunkBonus2}. Changer pour l'autre personnage, sobre, annule le bonus. Personnage encore ivre en fin de tour : on recharge la sauvegarde.</p>
       <p><b>Événement aléatoire :</b> si on tombe dessus par hasard et qu'on va au bout, l'arbitre boit ${S.game.eventSips}.</p>
       <p><b>Pénalités :</b> Circulation normale, +2 à chaque échec. Feux rouges, +1 par feu grillé.</p>
       <p><b>Sauvegarde :</b> sauvegarde manuelle avant de jouer, rechargée à la fin.</p>
@@ -786,19 +809,28 @@ function fmtPct(p) {
   return `${p < 10 ? p.toFixed(1).replace('.', ',') : Math.round(p)} %`;
 }
 
+function wheelUsers(key) {
+  return S.defis.filter((d) => (d.draws || []).includes(key)).map((d) => d.name);
+}
+
 function wheelEditor(key) {
   const w = S.wheels[key];
   const pct = wheelChances(w.items);
-  const rows = w.items.map((it, i) => `
+  const users = wheelUsers(key);
+  const rows = w.items.map((it, i) => {
+    const r = RARITY[it.rarity] || RARITY.normal;
+    return `
     <div class="wheel-row">
-      <input type="text" data-wi="${key}" data-idx="${i}" value="${esc(it.value)}" aria-label="Case ${i + 1} de la roue ${esc(w.label)}">
-      <select data-wr="${key}" data-idx="${i}" aria-label="Rareté de ${esc(it.value)}">
-        ${Object.entries(RARITY).map(([rk, r]) => `<option value="${rk}" ${it.rarity === rk ? 'selected' : ''}>${r.label}</option>`).join('')}
-      </select>
+      <input type="text" class="rar-text-${it.rarity}" data-wi="${key}" data-idx="${i}" value="${esc(it.value)}" aria-label="Case ${i + 1} de la roue ${esc(w.label)}">
+      <button type="button" class="rar-pill rar-${it.rarity}" data-act="wheel-rarity" data-key="${key}" data-idx="${i}" aria-label="Rareté de ${esc(it.value)} : ${r.label}. Appuyer pour changer.">${r.label}</button>
       <span class="pct">${fmtPct(pct[i])}</span>
       <button type="button" class="del" data-act="wheel-del" data-key="${key}" data-idx="${i}" aria-label="Supprimer ${esc(it.value)}" ${w.items.length <= 1 ? 'disabled' : ''}>✕</button>
-    </div>`).join('');
-  return `${rows}<button type="button" class="btn sm" data-act="wheel-add" data-key="${key}" style="margin-top:8px">+ Ajouter une case</button>`;
+    </div>`;
+  }).join('');
+  return `
+    ${users.length ? `<p class="small muted">Utilisée par : ${esc(users.join(', '))}.${w.hint ? ` ${esc(w.hint)}` : ''}</p>` : ''}
+    ${rows}
+    <button type="button" class="btn sm" data-act="wheel-add" data-key="${key}" style="margin-top:8px">+ Ajouter une case</button>`;
 }
 
 function refreshWheel(key, focusIdx = null) {
@@ -819,7 +851,7 @@ function numField(label, path, value, min = 0, step = 1) {
 function renderSettings() {
   const g = S.game;
   const wheels = Object.entries(S.wheels).map(([k, w]) => `
-    <details class="set"><summary>${esc(w.label)} ${w.provisional ? '<span class="chip orange">à vérifier en jeu</span>' : ''}<span class="chip muted" data-wheel-count="${k}">${w.items.length}</span></summary>
+    <details class="set"><summary>${esc(w.label)} <span class="chip muted" data-wheel-count="${k}">${w.items.length}</span></summary>
       <div class="inner" data-wheel-box="${k}">${wheelEditor(k)}</div>
     </details>`).join('');
 
@@ -844,7 +876,6 @@ function renderSettings() {
 
   return `
     <h2>Réglages</h2>
-    <p class="small muted">Les changements sont enregistrés tout de suite sur ce téléphone.</p>
 
     <details class="set" open><summary>Partie</summary><div class="inner">
       <div class="grid2">
@@ -854,11 +885,10 @@ function renderSettings() {
         ${numField('Relance payante (gorgées)', 'paidRerollSips', g.paidRerollSips)}
         ${numField('Bonus contrainte', 'constraintBonus', g.constraintBonus)}
         ${numField('Événement aléatoire (gorgées)', 'eventSips', g.eventSips)}
-        ${numField('Ivresse palier 1', 'drunkBonus1', g.drunkBonus1)}
-        ${numField('Ivresse palier 2', 'drunkBonus2', g.drunkBonus2)}
+        ${numField('Bonus pompette', 'drunkBonus1', g.drunkBonus1)}
+        ${numField('Bonus bourré', 'drunkBonus2', g.drunkBonus2)}
       </div>
       <label class="check"><input type="checkbox" data-set="sound" ${g.sound ? 'checked' : ''}> Son à la fin des chronos</label>
-      <div class="row"><button type="button" class="btn sm" data-act="test-sound" data-kind="defi">Son de fin de défi</button><button type="button" class="btn sm" data-act="test-sound" data-kind="tour">Son de fin de tour</button></div>
       <label class="check"><input type="checkbox" data-set="vibrate" ${g.vibrate ? 'checked' : ''}> Vibreur</label>
       <label class="check"><input type="checkbox" data-set="wakeLock" ${g.wakeLock ? 'checked' : ''}> Garder l'écran allumé pendant le chrono</label>
     </div></details>
@@ -868,7 +898,7 @@ function renderSettings() {
     </div></div></details>
 
     <h3>Roues</h3>
-    <p class="small muted">Chaque case a une rareté : <b>Normale</b>, <b>Peu commune</b> (2 fois moins probable) ou <b>Rare</b> (3 fois moins probable). Le pourcentage indique la chance de tomber sur chaque case. Si toutes les cases ont la même rareté, elles ont toutes la même chance.</p>
+    <p class="small muted">Touchez la rareté d'une case pour la changer : <b>Commune</b>, <b>Peu commune</b> (2 fois moins probable) ou <b>Rare</b> (3 fois moins probable). Le pourcentage indique la chance de tomber sur chaque case.</p>
     ${wheels}
 
     <h3>Défis</h3>
@@ -877,8 +907,9 @@ function renderSettings() {
 
     <h3>Sauvegarde des réglages</h3>
     <div class="stack">
-      <button class="btn block" data-act="export">Exporter les réglages</button>
-      <button class="btn block" data-act="import">Importer des réglages</button>
+      <button class="btn block" data-act="export">Exporter les réglages (fichier)</button>
+      <button class="btn block" data-act="import">Importer des réglages (fichier)</button>
+      <input type="file" id="import-file" accept=".json,application/json" hidden>
       <button class="btn danger block" data-act="reset-settings">Revenir aux valeurs des règles officielles</button>
       ${G ? '<button class="btn danger block" data-act="clear-game">Effacer la partie en cours</button>' : ''}
     </div>
@@ -977,7 +1008,9 @@ const actions = {
   success(el) {
     const inst = G.current.defis[+el.dataset.i];
     const drunkBonus = G.current.drunk === 2 ? +S.game.drunkBonus2 : G.current.drunk === 1 ? +S.game.drunkBonus1 : 0;
-    inst.points = 1 + (inst.constraint ? +S.game.constraintBonus : 0) + drunkBonus;
+    const consBonus = inst.constraint ? +S.game.constraintBonus : 0;
+    inst.points = 1 + consBonus + drunkBonus;
+    inst.breakdown = { cons: consBonus, drunk: drunkBonus, level: G.current.drunk };
     inst.status = 'done';
     if (inst.timer && inst.timer.running) {
       if (inst.timer.kind === 'watch') inst.timer.elapsed = Date.now() - inst.timer.startAt;
@@ -995,6 +1028,7 @@ const actions = {
     const inst = G.current.defis[+el.dataset.i];
     inst.status = 'todo';
     inst.points = 0;
+    inst.breakdown = null;
     saveGame();
     render();
   },
@@ -1071,6 +1105,18 @@ const actions = {
     if (dt.kind === 'watch') dt.elapsed = Date.now() - dt.startAt;
     else dt.remaining = Math.max(0, dt.endAt - Date.now());
     dt.running = false;
+    saveGame();
+    render();
+  },
+
+  'd-resume'(el) {
+    const dt = G.current.defis[+el.dataset.i].timer;
+    if (!dt || dt.running || dt.finished) return;
+    const now = Date.now();
+    if (dt.kind === 'watch') dt.startAt = now - (dt.elapsed || 0);
+    else dt.endAt = now + (dt.remaining ?? dt.duration);
+    dt.running = true;
+    dt.pausedByGeneral = false;
     saveGame();
     render();
   },
@@ -1157,12 +1203,14 @@ const actions = {
     go('home');
   },
 
-  'test-sound'(el) {
-    unlockAudio();
-    const s = S.game.sound;
-    S.game.sound = true;
-    if (el.dataset.kind === 'tour') alarmLong(); else alarmShort();
-    S.game.sound = s;
+  'wheel-rarity'(el) {
+    const it = S.wheels[el.dataset.key].items[+el.dataset.idx];
+    const order = Object.keys(RARITY);
+    it.rarity = order[(order.indexOf(it.rarity) + 1) % order.length];
+    saveSettings();
+    refreshWheel(el.dataset.key);
+    const btn = $(`[data-act="wheel-rarity"][data-key="${el.dataset.key}"][data-idx="${el.dataset.idx}"]`);
+    if (btn) btn.focus();
   },
 
   'wheel-add'(el) {
@@ -1181,36 +1229,37 @@ const actions = {
   },
 
   async export() {
-    const json = JSON.stringify({ app: 'leonida-shots', version: APP_VERSION, settings: S });
-    await modal({
+    const json = JSON.stringify({ app: 'leonida-shots', version: APP_VERSION, settings: S }, null, 2);
+    const name = 'leonida-shots-reglages.json';
+    const file = new File([json], name, { type: 'application/json' });
+    const canShare = navigator.canShare && navigator.canShare({ files: [file] });
+    const choice = await modal({
       title: 'Exporter les réglages',
-      html: `<p class="small muted">Copiez ce texte et gardez-le : il permet de remettre vos réglages sur un autre téléphone.</p><textarea id="exp-text" readonly style="min-height:160px">${esc(json)}</textarea>`,
+      html: '<p class="small muted">Le fichier permet de remettre vos réglages sur un autre téléphone, ou après une réinstallation.</p>',
       actions: [
-        { label: 'Copier', cls: 'primary', value: (m) => { const t = $('#exp-text', m); t.select(); if (navigator.clipboard) navigator.clipboard.writeText(t.value).catch(() => document.execCommand('copy')); else document.execCommand('copy'); announce('Réglages copiés.'); return undefined; } },
-        { label: 'Fermer', value: true, cls: 'ghost' },
-      ],
-    });
-  },
-
-  async import() {
-    const res = await modal({
-      title: 'Importer des réglages',
-      html: '<p class="small muted">Collez ici le texte exporté.</p><textarea id="imp-text" style="min-height:160px"></textarea>',
-      actions: [
-        { label: 'Importer', cls: 'primary', value: (m) => $('#imp-text', m).value },
+        ...(canShare ? [{ label: 'Envoyer le fichier', value: 'share', cls: 'primary' }] : []),
+        { label: 'Télécharger le fichier', value: 'download', cls: canShare ? '' : 'primary' },
         { label: 'Annuler', value: null, cls: 'ghost' },
       ],
     });
-    if (!res) return;
-    try {
-      const parsed = JSON.parse(res);
-      S = mergeSettings(parsed.settings || parsed);
-      saveSettings();
-      render();
-      announce('Réglages importés.');
-    } catch (e) {
-      await modal({ title: 'Texte illisible', html: '<p>Ce texte ne correspond pas à des réglages exportés.</p>', actions: [{ label: 'OK', value: true, cls: 'primary' }] });
+    if (choice === 'share') {
+      try { await navigator.share({ files: [file], title: 'Réglages Leonida Shots' }); } catch (e) { /* partage annulé */ }
+    } else if (choice === 'download') {
+      const url = URL.createObjectURL(file);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
     }
+  },
+
+  import() {
+    const input = $('#import-file');
+    input.value = '';
+    input.click();
   },
 
   async 'reset-settings'() {
@@ -1302,6 +1351,21 @@ document.addEventListener('change', (e) => {
     } else return;
   } else return;
   saveSettings();
+});
+
+document.addEventListener('change', async (e) => {
+  if (e.target.id !== 'import-file' || !e.target.files.length) return;
+  try {
+    const text = await e.target.files[0].text();
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || (parsed.app && parsed.app !== 'leonida-shots')) throw new Error('format');
+    S = mergeSettings(parsed.settings || parsed);
+    saveSettings();
+    render();
+    await modal({ title: 'Réglages importés', html: '<p>Les réglages du fichier sont appliqués.</p>', actions: [{ label: 'OK', value: true, cls: 'primary' }] });
+  } catch (err) {
+    await modal({ title: 'Fichier illisible', html: '<p>Ce fichier ne contient pas de réglages Leonida Shots.</p>', actions: [{ label: 'OK', value: true, cls: 'primary' }] });
+  }
 });
 
 /* ---- Barre du haut ---- */

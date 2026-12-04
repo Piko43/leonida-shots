@@ -99,7 +99,7 @@ const DEFAULT_DEFIS = [
 
 // Rareté des cases : poids utilisés pour le tirage.
 const RARITY = {
-  normal: { label: 'Normale', weight: 6 },
+  normal: { label: 'Commune', weight: 6 },
   peu:    { label: 'Peu commune', weight: 3 },
   rare:   { label: 'Rare', weight: 2 },
 };
@@ -110,14 +110,14 @@ const DEFAULT_WHEELS = {
   vehicule:   { label: 'Type de véhicule', items: ['Berline', 'SUV', 'Sportive', 'Moto', 'Bateau', 'Utilitaire'] },
   vol:        { label: 'Façon de voler', items: ['Garé', 'En circulation', 'Arrêté au feu'] },
   couleur:    { label: 'Couleur', items: ['Rouge', 'Bleu', 'Noir', 'Blanc', 'Gris', 'Jaune', 'Vert', 'Orange'] },
-  finition:   { label: 'Finition', items: ['Mat', 'Satin', 'Chrome'], provisional: true },
-  espece:     { label: 'Espèce', items: ['Alligator', 'Iguane', 'Raton laveur', 'Cerf', 'Sanglier', 'Tatou', 'Renard', 'Crapaud', '!Ours', '!Panthère', '!Requin', '!Dauphin'], provisional: true },
-  animal:     { label: 'Animal', items: ['Chien', 'Chat'] },
-  engin:      { label: 'Engin', items: ['Vélo', 'Trottinette'] },
+  finition:   { label: 'Finition', items: ['Mat', 'Satin', 'Chrome'] },
+  espece:     { label: 'Espèce sauvage', hint: 'Des animaux sauvages, à valider avec l\'action Étudier.', items: ['Alligator', 'Iguane', 'Raton laveur', 'Cerf', 'Sanglier', 'Tatou', 'Renard', 'Crapaud', '!Ours', '!Panthère', '!Requin', '!Dauphin'] },
+  animal:     { label: 'Animal à caresser', hint: 'Uniquement des animaux qu\'on peut caresser.', items: ['Chien', 'Chat'] },
+  engin:      { label: 'Engin qui saute', hint: 'Uniquement des engins avec lesquels on peut sauter.', items: ['Vélo', 'Trottinette'] },
   restaurant: { label: 'Restaurant', items: ['Boisson', 'Plat'] },
-  arme:       { label: 'Arme', items: ['Arme de poing', 'Fusil à pompe', 'Fusil', 'Arme de mêlée'], provisional: true },
+  arme:       { label: 'Arme', items: ['Arme de poing', 'Fusil à pompe', 'Fusil', 'Arme de mêlée'] },
   piece:      { label: 'Pièce de vêtement', items: ['Haut', 'Bas', 'Chaussures', 'Couvre-chef', 'Lunettes'] },
-  style:      { label: 'Style de vêtement', items: ['Décontracté', 'Chic', 'Sport', 'Plage'], provisional: true },
+  style:      { label: 'Style de vêtement', items: ['Décontracté', 'Chic', 'Sport', 'Plage'] },
 };
 
 // Tirages de nombres, faits par l'appli.

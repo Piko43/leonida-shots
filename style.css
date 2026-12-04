@@ -101,7 +101,7 @@ p { margin: 6px 0; }
 .btn:active { transform: scale(.97); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 .btn.primary {
-  background: linear-gradient(90deg, var(--pink), var(--orange));
+  background: linear-gradient(90deg, var(--pink), var(--orange)) border-box;
   border-color: transparent; color: #1a0033;
   box-shadow: 0 0 18px rgba(255, 62, 165, .45);
 }
@@ -290,7 +290,7 @@ table.sum td:first-child { overflow-wrap: anywhere; }
 .def-list li { margin: 6px 0; }
 
 .locked {
-  opacity: .32; filter: grayscale(.75);
+  opacity: .5; filter: grayscale(.8);
   pointer-events: none; user-select: none;
   transition: opacity .2s ease, filter .2s ease;
 }
@@ -307,12 +307,34 @@ table.sum td:first-child { overflow-wrap: anywhere; }
 
 .wheel-row { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
 .wheel-row input[type=text] { flex: 1; min-width: 0; min-height: 42px; padding: 8px 10px; }
-.wheel-row select { width: 118px; min-height: 42px; padding: 8px 6px; font-size: .88rem; }
-.wheel-row .pct { width: 50px; text-align: right; font-size: .85rem; font-weight: 800; color: var(--cyan); font-variant-numeric: tabular-nums; }
+.wheel-row .pct { width: 46px; flex: none; text-align: right; font-size: .85rem; font-weight: 800; color: var(--muted); font-variant-numeric: tabular-nums; }
 .wheel-row .del {
   width: 40px; height: 42px; flex: none; border-radius: 10px;
   border: 1px solid var(--line); background: transparent; color: var(--red); cursor: pointer;
 }
 .wheel-row .del:disabled { opacity: .3; cursor: not-allowed; }
-.hud { background: var(--bg); }
-.wheel-row select { width: 134px; font-size: .84rem; padding: 8px 4px; }
+
+/* rareté : pastille à toucher, couleur par niveau */
+.rar-pill {
+  flex: none; width: 106px; min-height: 34px; padding: 4px 4px; text-align: center; white-space: nowrap;
+  border-radius: 999px; font-size: .76rem; font-weight: 800; line-height: 1.1;
+  cursor: pointer; background: transparent;
+}
+.rar-pill.rar-normal { color: var(--muted); border: 1px solid var(--line); }
+.rar-pill.rar-peu { color: var(--green); border: 1px solid rgba(61, 255, 162, .6); background: rgba(61, 255, 162, .1); }
+.rar-pill.rar-rare { color: #ff8cc8; border: 1px solid var(--pink); background: rgba(255, 62, 165, .14); box-shadow: 0 0 10px rgba(255, 62, 165, .35); }
+.wheel-row input.rar-text-peu { color: var(--green); }
+.wheel-row input.rar-text-rare { color: #ff8cc8; }
+.chip.rar-peu { background: rgba(61, 255, 162, .12); color: var(--green); border-color: rgba(61, 255, 162, .55); }
+.chip.rar-rare { background: rgba(255, 62, 165, .14); color: #ff8cc8; border-color: rgba(255, 62, 165, .5); }
+
+/* barre « qui boit le plus » */
+.tug { display: flex; height: 10px; margin-top: 8px; border-radius: 5px; overflow: hidden; background: var(--line); gap: 2px; }
+.tug span { transition: width .3s ease; }
+.tug-me { background: var(--pink); box-shadow: 0 0 8px rgba(255, 62, 165, .6); }
+.tug-op { background: var(--cyan); box-shadow: 0 0 8px rgba(45, 226, 230, .6); }
+.tug.empty span { background: var(--line); box-shadow: none; }
+.score-line { display: flex; justify-content: space-between; gap: 10px; }
+
+.pts-detail { margin: 2px 0 4px 30px; font-size: .82rem; color: var(--green); font-weight: 700; }
+.timer-box .tbtns { display: flex; gap: 6px; }
