@@ -338,3 +338,31 @@ table.sum td:first-child { overflow-wrap: anywhere; }
 
 .pts-detail { margin: 2px 0 4px 30px; font-size: .82rem; color: var(--green); font-weight: 700; }
 .timer-box .tbtns { display: flex; gap: 6px; }
+
+/* ---------- Point de départ ---------- */
+.cell-name { color: var(--cyan); font-size: 1.25em; }
+.map-zoom {
+  position: relative; overflow: hidden; height: 240px; margin: 12px 0 10px;
+  border-radius: var(--radius); border: 2px solid var(--cyan); background: #0aa6c6;
+  box-shadow: 0 0 18px rgba(45, 226, 230, .25);
+}
+.map-zoom img { position: absolute; left: 50%; top: 50%; max-width: none; height: auto; display: block; }
+.map-zoom .cross { position: absolute; inset: 0; pointer-events: none; }
+.map-zoom .cross::before, .map-zoom .cross::after {
+  content: ''; position: absolute; background: var(--pink); box-shadow: 0 0 0 1px rgba(20, 0, 43, .6);
+}
+.map-zoom .cross::before { left: 50%; top: calc(50% - 22px); width: 2px; height: 44px; margin-left: -1px; }
+.map-zoom .cross::after { top: 50%; left: calc(50% - 22px); height: 2px; width: 44px; margin-top: -1px; }
+.map-full { position: relative; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); }
+.map-full img { display: block; width: 100%; height: auto; }
+.map-cell { position: absolute; border: 2px solid var(--pink); background: rgba(255, 62, 165, .22); }
+.map-pin {
+  position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+  background: var(--pink); border: 2px solid #fff; box-shadow: 0 0 10px var(--pink);
+}
+
+/* ---------- Groupes d'animaux ---------- */
+.defi .zone { margin: 6px 0 0; color: var(--muted); }
+details.spoiler { margin-top: 6px; font-size: .88rem; }
+details.spoiler > summary { cursor: pointer; color: var(--cyan); font-weight: 700; min-height: 32px; display: flex; align-items: center; }
+details.spoiler ul { margin: 4px 0 0; padding-left: 20px; }

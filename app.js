@@ -46,11 +46,14 @@ function fmtS(sec) {
 // Les noms, textes et contraintes compatibles restent ceux des règles.
 const DEFI_EDITABLE = ['distance', 'time', 'hold', 'enabled'];
 
-// Une case de roue : { value, rarity }. Accepte l'ancien format « !Nom » (rare).
+// Une case de roue : { value, rarity, tag?, id? }. Accepte l'ancien format « !Nom » (rare).
 function normItem(raw) {
   if (raw && typeof raw === 'object') {
     const value = String(raw.value ?? '').trim();
-    return { value, rarity: RARITY[raw.rarity] ? raw.rarity : 'normal' };
+    const out = { value, rarity: RARITY[raw.rarity] ? raw.rarity : 'normal' };
+    if (typeof raw.tag === 'string' && raw.tag.trim()) out.tag = raw.tag.trim();
+    if (typeof raw.id === 'string' && raw.id) out.id = raw.id;
+    return out;
   }
   const s = String(raw ?? '').trim();
   return s.startsWith('!') ? { value: s.slice(1).trim(), rarity: 'rare' } : { value: s, rarity: 'normal' };
@@ -77,8 +80,11 @@ function mergeSettings(raw) {
     const r = (raw.sips || []).find((x) => x.id === s.id);
     return r && Number.isFinite(+r.value) ? { ...s, value: +r.value } : s;
   });
+  // Réglages d'une version précédente : les roues ont changé, seules les directions sont reprises.
+  const sameVersion = +raw.version === DEFAULTS_VERSION;
   for (const k of Object.keys(d.wheels)) {
     const r = raw.wheels && raw.wheels[k];
+    if (!sameVersion && k !== 'direction') continue;
     if (r && Array.isArray(r.items)) {
       const items = r.items.map(normItem).filter((i) => i.value);
       if (items.length) out.wheels[k] = { ...d.wheels[k], items };
@@ -131,19 +137,177 @@ function wheelChances(items) {
   return weights.map((w) => (w / total) * 100);
 }
 
+// Tirage pondéré dans une liste de poids.
+function weightedIndex(weights) {
+  let r = Math.random() * sum(weights);
+  for (let i = 0; i < weights.length; i++) {
+    r -= weights[i];
+    if (r < 0) return i;
+  }
+  return weights.length - 1;
+}
+
+const hasTag = (it, t) => !!it && String(it.tag || '').split(/\s+/).includes(t);
+// Libellé court d'une roue sur la carte d'un défi : « Couleur (Garagiste) » devient « Couleur ».
+const shortLabel = (label) => String(label || '').replace(/\s*\([^)]*\)\s*$/, '');
+
+// Tire une case d'une roue des réglages, éventuellement filtrée (tirages liés).
+function pickFrom(key, filter = null, label = null) {
+  const w = S.wheels[key];
+  let items = w ? w.items.map(normItem).filter((i) => i.value) : [];
+  if (filter) items = items.filter(filter);
+  const lbl = label || shortLabel(w ? w.label : key);
+  if (!items.length) return { key, label: lbl, value: '?' };
+  const pick = items[weightedIndex(items.map((i) => (RARITY[i.rarity] || RARITY.normal).weight))];
+  return { key, label: lbl, value: pick.value, rarity: pick.rarity, ...(pick.tag ? { tag: pick.tag } : {}), ...(pick.id ? { id: pick.id } : {}) };
+}
+
+// Tirage à répartition fixe (FIXED).
+function fixedPick(key) {
+  const f = FIXED[key];
+  const it = f.items[weightedIndex(f.items.map((x) => x[1]))];
+  return { key, label: f.label, value: it[0] };
+}
+
 function spinWheel(key) {
   if (DICE[key]) return { key, label: DICE[key].label, value: String(DICE[key].roll()) };
-  const w = S.wheels[key];
-  const items = w ? w.items.map(normItem).filter((i) => i.value) : [];
-  if (!items.length) return { key, label: w ? w.label : key, value: '?' };
-  const weights = items.map((i) => RARITY[i.rarity].weight);
-  let r = Math.random() * sum(weights);
-  let pick = items[items.length - 1];
-  for (let i = 0; i < items.length; i++) {
-    r -= weights[i];
-    if (r < 0) { pick = items[i]; break; }
+  if (FIXED[key]) return fixedPick(key);
+  return pickFrom(key, null, key === 'animaux' || key === 'chasse' ? 'Groupe' : null);
+}
+
+// Filtre « personnage » : une case marquée jason ou lucia ne sort que pour ce personnage.
+const forPerso = (perso) => (it) => !(hasTag(it, 'jason') && perso !== 'Jason') && !(hasTag(it, 'lucia') && perso !== 'Lucia');
+
+// Tirages liés : on tire d'abord le lieu (ou la catégorie), puis seulement ce qui y est possible.
+const COMPOSITES = {
+  vehicule: {
+    label: 'Type de véhicule et façon de voler',
+    wheels: ['veh-terrestre', 'veh-moto', 'veh-bateau', 'vol'],
+    run() {
+      const cls = fixedPick('classe').value;
+      const wheel = cls === 'Moto' ? 'veh-moto' : cls === 'Bateau' ? 'veh-bateau' : 'veh-terrestre';
+      const type = pickFrom(wheel);
+      const how = pickFrom('vol', cls === 'Bateau' ? (it) => !hasTag(it, 'terre') : null);
+      return [type, how];
+    },
+  },
+  resto: {
+    label: 'Lieu, puis à manger ou à boire',
+    wheels: ['resto-lieu', 'resto-conso'],
+    run() {
+      const lieu = pickFrom('resto-lieu', null, 'Lieu');
+      let conso;
+      if (hasTag(lieu, 'libre')) conso = { key: 'resto-conso', label: 'Consommer', value: 'À manger ou à boire, au choix' };
+      else if (hasTag(lieu, 'boire')) conso = { ...pickFrom('resto-conso', (it) => hasTag(it, 'boire'), 'Consommer'), note: 'seul choix ici' };
+      else conso = pickFrom('resto-conso', null, 'Consommer');
+      return [lieu, conso];
+    },
+  },
+  arme: {
+    label: 'Magasin, puis type d\'arme',
+    wheels: ['arme-magasin', 'arme-type'],
+    run() {
+      const shop = pickFrom('arme-magasin');
+      const kind = ['classique', 'premium', 'preteur', 'chasse'].find((t) => hasTag(shop, t)) || 'classique';
+      const sold = (it) => {
+        if (hasTag(it, 'premium')) return kind === 'premium';
+        if (hasTag(it, 'chasse')) return kind === 'chasse';
+        if (hasTag(it, 'sauf-chasse')) return kind !== 'chasse';
+        return true;
+      };
+      return [shop, pickFrom('arme-type', sold)];
+    },
+  },
+  vetements: {
+    label: 'Personnage, boutique, puis partie du corps',
+    wheels: ['vet-boutique', 'vet-partie'],
+    run() {
+      const perso = fixedPick('perso');
+      const shop = pickFrom('vet-boutique');
+      let part;
+      if (hasTag(shop, 'chaussures')) part = { key: 'vet-partie', label: 'Partie du corps', value: 'Chaussures', note: 'seul choix ici' };
+      else if (hasTag(shop, 'electronique')) part = { key: 'vet-partie', label: 'Partie du corps', value: 'Accessoire (personnalisation du téléphone comprise)', note: 'seul choix ici' };
+      else if (hasTag(shop, 'libre')) part = { key: 'vet-partie', label: 'Partie du corps', value: 'Au choix' };
+      else part = pickFrom('vet-partie', forPerso(perso.value));
+      return [perso, shop, part];
+    },
+  },
+  relooking: {
+    label: 'Personnage, salon, service, puis détail',
+    wheels: ['relook-service', 'coupe', 'tatouage-zone', 'piercing-zone'],
+    run() {
+      const perso = fixedPick('perso');
+      const salon = fixedPick('salon');
+      const salonTag = salon.value === 'Tatoueur' ? 'tatoueur' : 'coiffeur';
+      const ok = forPerso(perso.value);
+      const service = pickFrom('relook-service', (it) => hasTag(it, salonTag) && ok(it));
+      let detail;
+      if (hasTag(service, 'coupe')) detail = pickFrom('coupe', ok, 'Type de coupe');
+      else if (hasTag(service, 'tatouage')) detail = pickFrom('tatouage-zone', null, 'Zone');
+      else if (hasTag(service, 'piercing')) detail = pickFrom('piercing-zone', ok, 'Zone');
+      else detail = { key: 'relook-service', label: 'Modèle', value: 'au choix du spectateur' };
+      return [perso, salon, service, detail];
+    },
+  },
+};
+
+function spinDraws(def) {
+  return (def.draws || []).flatMap((k) => (COMPOSITES[k] ? COMPOSITES[k].run() : [spinWheel(k)]));
+}
+
+// Libellé d'un tirage dans la liste des défis.
+function drawLabel(k) {
+  if (COMPOSITES[k]) return COMPOSITES[k].label;
+  if (DICE[k]) return DICE[k].label;
+  if (FIXED[k]) return FIXED[k].label;
+  return S.wheels[k] ? shortLabel(S.wheels[k].label) : k;
+}
+
+// Mises proposées pour un défi tiré (certaines dépendent du tirage, ex. le style d'un tatouage).
+function consFor(def, inst) {
+  return (def.cons || []).filter((k) => {
+    const c = CONSTRAINTS[k];
+    if (!c) return false;
+    return !c.when || (inst && inst.draws.some((d) => hasTag(d, c.when)));
+  });
+}
+
+/* ---- Point de départ sur la carte officielle ---- */
+let MAP_LAND = null;
+function mapLand() {
+  if (MAP_LAND) return MAP_LAND;
+  const bin = atob(MAP.mask);
+  const out = [];
+  for (let i = 0; i < bin.length; i++) {
+    const byte = bin.charCodeAt(i);
+    for (let b = 0; b < 8; b++) if (byte & (128 >> b)) out.push(i * 8 + b);
   }
-  return { key, label: w.label, value: pick.value, rarity: pick.rarity };
+  MAP_LAND = out.filter((idx) => idx < MAP.mw * MAP.mh);
+  return MAP_LAND;
+}
+const MAP_ROWS = 'ABCDEFGHIJKLM';
+function mapCell(x, y) {
+  const col = 1 + MAP.cols.filter((c) => c <= x).length;
+  const row = MAP.rows.filter((r) => r <= y).length;
+  return { col, row, name: `${MAP_ROWS[row]}${col}` };
+}
+function cellBox(col, row) {
+  const [fx0, fy0, fx1, fy1] = MAP.frame;
+  const x0 = col === 1 ? fx0 : MAP.cols[col - 2];
+  const x1 = col > MAP.cols.length ? fx1 : MAP.cols[col - 1];
+  const y0 = row === 0 ? fy0 : MAP.rows[row - 1];
+  const y1 = row >= MAP.rows.length ? fy1 : MAP.rows[row];
+  return { x0, y0, x1, y1 };
+}
+function pickStartPoint() {
+  const land = mapLand();
+  const idx = land[rand(land.length)];
+  const cx = idx % MAP.mw;
+  const cy = Math.floor(idx / MAP.mw);
+  const x = Math.round((cx + 0.2 + Math.random() * 0.6) * MAP.scale);
+  const y = Math.round((cy + 0.2 + Math.random() * 0.6) * MAP.scale);
+  const cell = mapCell(x, y);
+  return { x, y, col: cell.col, row: cell.row, cell: cell.name };
 }
 
 function defiText(def) {
@@ -165,7 +329,7 @@ function effLimit(inst, def) {
 function newInstance(def) {
   return {
     id: def.id,
-    draws: (def.draws || []).map(spinWheel),
+    draws: spinDraws(def),
     status: 'todo',
     constraint: null,
     points: 0,
@@ -277,13 +441,16 @@ function computeTurn(cur) {
   const base = sum(baseLines.map((l) => l.total));
   const pen = sum(penLines.map((l) => l.total));
   const paid = cur.paidRerolls * (+S.game.paidRerollSips || 0);
+  // Mise perdue : défi avec une mise, pas réussi à la fin du tour.
+  const misesLost = cur.defis.filter((d) => d.constraint && d.status !== 'done').length;
+  const mise = misesLost * (+S.game.miseSips || 0);
   const rest = Math.max(0, cur.debt - points);
   const over = Math.max(0, points - cur.debt);
   const events = cur.events * (+S.game.eventSips || 0);
   return {
     debt: cur.debt, points, successes: done.length, total: cur.defis.length,
-    rest, over, baseLines, base, penLines, pen, paid, events,
-    me: rest + base + pen + paid,
+    rest, over, baseLines, base, penLines, pen, paid, events, misesLost, mise,
+    me: rest + base + pen + paid + mise,
     op: over + events,
   };
 }
@@ -505,6 +672,7 @@ function renderHome() {
 function renderGame() {
   if (!G) return renderHome();
   if (G.phase === 'prep') return renderPrep();
+  if (G.phase === 'start') return renderStart();
   if (G.phase === 'play') return renderPlay();
   if (G.phase === 'summary') return renderSummary();
   if (G.phase === 'end') return renderEnd();
@@ -524,9 +692,41 @@ function renderPrep() {
       <p class="muted">${esc(op().name)} arbitre : il valide les défis, gère les chronos et désigne les cibles.</p>
     </div>
     ${G.turn === 1 ? '<div class="card note small"><strong>Sauvegarde :</strong> faites une sauvegarde manuelle dans le jeu avant ce premier tour.</div>' : ''}
-    <button class="btn primary block big" data-act="draw">Tirer les ${n} défis</button>
+    ${S.game.randomStart
+      ? '<button class="btn primary block big" data-act="start-point">Tirer le point de départ</button>'
+      : `<button class="btn primary block big" data-act="draw">Tirer les ${n} défis</button>`}
     ${G.history.length ? totalsLine() : ''}
     ${G.history.length ? '<button class="btn ghost block" data-act="finish-game">Finir la partie</button>' : ''}`;
+}
+
+/* ---- Point de départ ---- */
+const pct = (v, total) => `${((v / total) * 100).toFixed(3)}%`;
+function renderStart() {
+  const p = G.startPoint;
+  if (!p) return renderPrep();
+  const n = Math.max(2, +S.game.defisPerTurn || 6);
+  const box = cellBox(p.col, p.row);
+  const ZOOM = 420; // largeur de carte visible dans le zoom, en pixels de l'image d'origine
+  return `
+    <h2>Tour ${G.turn} · point de départ</h2>
+    <div class="card">
+      <p class="turn-title"><span class="name">${esc(me().name)}</span>, rends-toi en case <b class="cell-name">${esc(p.cell)}</b>, au niveau de la croix.</p>
+      <p class="small muted">Trajet hors chrono. Endroit inaccessible : relancez le point, ${esc(op().name)} juge.</p>
+    </div>
+    <div class="map-zoom" role="img" aria-label="Zoom sur le point de départ, case ${esc(p.cell)}">
+      <img src="${esc(MAP.src)}" alt="" style="width:${((MAP.w / ZOOM) * 100).toFixed(1)}%;transform:translate(-${pct(p.x, MAP.w)},-${pct(p.y, MAP.h)})">
+      <span class="cross" aria-hidden="true"></span>
+    </div>
+    <div class="map-full" role="img" aria-label="Carte de Leonida, case ${esc(p.cell)} en surbrillance">
+      <img src="${esc(MAP.src)}" alt="" width="${MAP.w}" height="${MAP.h}">
+      <span class="map-cell" style="left:${pct(box.x0, MAP.w)};top:${pct(box.y0, MAP.h)};width:${pct(box.x1 - box.x0, MAP.w)};height:${pct(box.y1 - box.y0, MAP.h)}"></span>
+      <span class="map-pin" style="left:${pct(p.x, MAP.w)};top:${pct(p.y, MAP.h)}"></span>
+    </div>
+    <p class="small muted center">Carte officielle © Rockstar Games</p>
+    <div class="stack">
+      <button class="btn primary block big" data-act="draw">J'y suis : tirer les ${n} défis</button>
+      <button class="btn block" data-act="start-reroll">Relancer le point</button>
+    </div>`;
 }
 
 function renderPlay() {
@@ -565,7 +765,7 @@ function renderPlay() {
       <div class="segmented" role="group" aria-label="Niveau d'ivresse du personnage">
         ${DRUNK_LABELS.map((l, lvl) => `<button type="button" data-act="drunk" data-lvl="${lvl}" aria-pressed="${cur.drunk === lvl}">${l}${lvl ? ` (+${lvl === 1 ? S.game.drunkBonus1 : S.game.drunkBonus2})` : ''}</button>`).join('')}
       </div>
-      <p class="small muted">Pompette vers 3 verres dans le jeu, bourré vers 6. Le bonus s'ajoute à chaque défi validé tant que le personnage est ivre.</p>
+      <p class="small muted">Pompette à 3 verres dans le jeu, bourré à 6. Le bonus s'ajoute à chaque défi validé tant que le personnage est ivre.</p>
 
       <h3>Gorgées de base · ${esc(me().name)}</h3>
       <div class="steppers">
@@ -594,14 +794,31 @@ function stepper(key, label, val, count, disabled = false) {
 function drawChip(d) {
   const rarity = d.rarity || (d.rare ? 'rare' : 'normal');
   const tag = rarity === 'rare' ? ' (rare)' : rarity === 'peu' ? ' (peu commune)' : '';
-  return `<span class="chip rar-${rarity}">${esc(d.label)} : ${esc(d.value)}${tag}</span>`;
+  const note = d.note ? ` (${d.note})` : '';
+  return `<span class="chip rar-${rarity}">${esc(d.label)} : ${esc(d.value)}${tag}${esc(note)}</span>`;
+}
+
+// Groupe d'animaux tiré : zone indicative et liste des espèces, cachée derrière un bouton.
+function animalInfo(d) {
+  const a = d.id && (d.key === 'animaux' || d.key === 'chasse') ? ANIMALS.find((x) => x.id === d.id) : null;
+  if (!a) return '';
+  const list = a.especes
+    .filter((e) => d.key !== 'chasse' || !e.endsWith('*'))
+    .map((e) => {
+      const name = e.replace(/\*$/, '');
+      const m = name.match(/^(.*?)\s*\((pc|r)\)$/);
+      return m ? `${esc(m[1])} <span class="muted">· ${m[2] === 'r' ? 'rare' : 'peu commune'}</span>` : esc(name);
+    });
+  return `
+    <p class="small zone">Où chercher : ${esc(a.zone)}</p>
+    <details class="spoiler"><summary>Voir les espèces du groupe (pour valider)</summary><ul>${list.map((l) => `<li>${l}</li>`).join('')}</ul></details>`;
 }
 
 function pointsDetail(inst) {
   const b = inst.breakdown;
   if (!b || inst.points <= 1) return '';
   const parts = ['Défi +1'];
-  if (b.cons) parts.push(`Contrainte +${b.cons}`);
+  if (b.cons) parts.push(`Mise +${b.cons}`);
   if (b.drunk) parts.push(`${DRUNK_LABELS[b.level] || 'Ivresse'} +${b.drunk}`);
   return `<p class="pts-detail">${parts.join(' · ')}</p>`;
 }
@@ -614,7 +831,7 @@ function renderDefiCard(inst, i) {
   const k = timerKind(def);
   const freeLeft = Math.max(0, (+S.game.freeRerolls || 0) - cur.rerolls);
   const rerollLabel = freeLeft > 0 ? `Relancer (gratuit)` : `Relancer (+${S.game.paidRerollSips})`;
-  const consAvail = (def.cons || []).length > 0;
+  const consAvail = consFor(def, inst).length > 0;
 
   let timerBox = '';
   if (k) {
@@ -636,7 +853,7 @@ function renderDefiCard(inst, i) {
   let consBox = '';
   if (inst.constraint) {
     const c = CONSTRAINTS[inst.constraint.key];
-    consBox = `<div class="cons-box" data-cons-box="${i}"><b>Contrainte : ${esc(c ? c.label : inst.constraint.key)}</b> — ${esc(inst.constraint.detail)} <span class="muted">(+${S.game.constraintBonus} point)</span></div>`;
+    consBox = `<div class="cons-box" data-cons-box="${i}"><b>Mise : ${esc(c ? c.label : inst.constraint.key)}</b> — ${esc(inst.constraint.detail)} <span class="muted">(réussi : +${S.game.constraintBonus} point ; pas réussi à la fin du tour : +${gorgees(+S.game.miseSips)})</span></div>`;
   }
 
   let penalty = '';
@@ -649,14 +866,19 @@ function renderDefiCard(inst, i) {
     def.distance && /\{distance\}/.test(def.text || '') ? `<span class="chip">Distance : ${esc(def.distance)}</span>` : '',
   ].join('');
 
-  // Pas de relance tant que le chrono du défi n'a pas été remis à zéro.
-  const rerollBlocked = !!inst.timer || cur.timeUp;
+  // Pas de relance tant que le chrono du défi n'a pas été remis à zéro, ni après une mise.
+  const rerollBlocked = !!inst.timer || cur.timeUp || !!inst.constraint;
+  const hasPerso = inst.draws.some((d) => d.key === 'perso');
+  let blockNote = '';
+  if (inst.constraint && !cur.timeUp) blockNote = 'Pas de relance après une mise.';
+  else if (inst.timer && !cur.timeUp) blockNote = 'Relance bloquée tant que le chrono du défi n\'est pas remis à zéro.';
   const actions = done
     ? `<button class="btn ghost sm" data-act="undo" data-i="${i}">Annuler la validation</button>`
     : `<button class="btn primary" data-act="success" data-i="${i}">Réussi ✓</button>
-       ${!inst.constraint && consAvail && !inst.timer && !cur.timeUp ? `<button class="btn sm" data-act="cons" data-i="${i}">Contrainte (+${S.game.constraintBonus})</button>` : ''}
+       ${!inst.constraint && consAvail && !inst.timer && !cur.timeUp ? `<button class="btn sm" data-act="cons" data-i="${i}">Miser une contrainte</button>` : ''}
        <button class="btn ghost sm" data-act="reroll" data-i="${i}" ${rerollBlocked ? 'disabled' : ''}>${rerollLabel}</button>
-       ${inst.timer && !cur.timeUp ? '<p class="small muted" style="width:100%;margin:0">Relance bloquée tant que le chrono du défi n\'est pas remis à zéro.</p>' : ''}`;
+       ${hasPerso && !rerollBlocked ? `<button class="btn ghost sm" data-act="reroll-perso" data-i="${i}">Personnage indisponible : relance offerte</button>` : ''}
+       ${blockNote ? `<p class="small muted" style="width:100%;margin:0">${blockNote}</p>` : ''}`;
 
   return `
     <article class="defi ${done ? 'done' : ''}" data-card="${i}">
@@ -667,6 +889,7 @@ function renderDefiCard(inst, i) {
       </div>
       ${done ? pointsDetail(inst) : ''}
       ${chips ? `<div>${chips}</div>` : ''}
+      ${inst.draws.map(animalInfo).join('')}
       <p class="text">${esc(defiText(def))}</p>
       ${consBox}
       ${timerBox}
@@ -689,6 +912,7 @@ function renderSummary() {
     ...r.baseLines.map((l) => sumRow(`${esc(l.label)} × ${l.count}`, `+${l.total}`)),
     ...r.penLines.map((l) => sumRow(`${esc(l.label)} × ${l.count}`, `+${l.total}`)),
     r.paid ? sumRow(`Relances payantes × ${cur.paidRerolls}`, `+${r.paid}`) : '',
+    r.mise ? sumRow(`Mises perdues × ${r.misesLost}`, `+${r.mise}`) : '',
     sumRow(`Total pour ${meName}`, gorgees(r.me), 'total'),
   ].join('');
   const rowsOp = [
@@ -747,7 +971,7 @@ function renderDefis() {
     return `<h3>${esc(cat)} (${list.length})</h3>` + list.map((d) => {
       const k = timerKind(d);
       const chips = [
-        ...(d.draws || []).map((w) => `<span class="chip">${esc(DICE[w] ? DICE[w].label : (S.wheels[w] ? S.wheels[w].label : w))}</span>`),
+        ...(d.draws || []).map((w) => `<span class="chip">${esc(drawLabel(w))}</span>`),
         d.distance && /\{distance\}/.test(d.text || '') ? `<span class="chip">Distance : ${esc(d.distance)}</span>` : '',
         k === 'limit' ? `<span class="chip orange">Temps limite : ${fmtS(d.time)}</span>` : '',
         k === 'hold' ? `<span class="chip orange">À tenir : ${fmtS(d.hold)}</span>` : '',
@@ -758,7 +982,7 @@ function renderDefis() {
       return `<div class="card" style="${d.enabled === false ? 'opacity:.5' : ''}">
         <b>${esc(d.name)}</b><div>${chips}</div>
         <p>${esc(defiText(d))}</p>
-        <p class="small muted">Contraintes possibles : ${esc(cons)}</p>
+        <p class="small muted">Mises possibles : ${esc(cons)}</p>
       </div>`;
     }).join('');
   }).join('');
@@ -780,28 +1004,47 @@ function renderRules() {
       <p>Chacun son tour, le joueur actif a <b>${S.game.turnMinutes} minutes</b> pour réussir un maximum de ses <b>${n} défis</b>, tirés au sort. L'autre arbitre : il valide, gère les chronos et désigne les cibles.</p>
       <p>Les défis se font dans l'ordre qu'on veut. Un défi raté peut être retenté tant que le chrono tourne.</p>
     </div>
+    <h3>Le point de départ</h3>
+    <div class="card">
+      <p>Avant chaque tour, l'appli tire un point sur la carte officielle (l'eau est évitée). Le joueur s'y rend hors chrono, puis on tire les défis et on lance le chrono.</p>
+      <p class="small muted">Endroit inaccessible : on relance le point, le spectateur juge. Désactivable dans les réglages pour une partie rapide.</p>
+    </div>
     <h3>Le compteur</h3>
     <div class="card">
-      <p>Le joueur part avec ${gorgees(debt)} à boire. Chaque défi réussi rapporte 1 point, plus ${S.game.constraintBonus} avec une contrainte, plus le bonus d'ivresse.</p>
+      <p>Le joueur part avec ${gorgees(debt)} à boire. Chaque défi réussi rapporte 1 point, plus ${S.game.constraintBonus} avec une mise gagnée, plus le bonus d'ivresse.</p>
       <table class="sum">${rows.join('')}</table>
       <p class="small muted">Au-delà de ${n} points, l'arbitre boit 1 gorgée de plus par point.</p>
     </div>
     <h3>Gorgées de base</h3>
     <div class="card"><table class="sum">${S.sips.map((s) => sumRow(esc(s.label), `+${s.value}`)).join('')}</table>
       <p class="small muted">Seules les étoiles blanches comptent, y compris quand une rouge redevient blanche. À boire à la fin du tour, ou sur le moment si on préfère. Pas de plafond.</p></div>
-    <h3>Contraintes</h3>
+    <h3>Mises</h3>
     <div class="card">
-      <p>Avant un défi, le joueur peut tirer une contrainte parmi celles compatibles. Réussi avec, le défi rapporte +${S.game.constraintBonus} point.</p>
-      <ul class="def-list">${Object.values(CONSTRAINTS).map((c) => `<li><b>${esc(c.label)}</b> : ${esc(c.desc)}</li>`).join('')}</ul>
+      <p>Avant un défi, le joueur peut miser : l'appli tire une contrainte parmi celles du défi. Défi réussi avec : +${S.game.constraintBonus} point. Défi pas réussi à la fin du tour : +${gorgees(+S.game.miseSips)}. Une fois la mise prise, plus de relance pour ce défi.</p>
+      <ul class="def-list">${Object.values(CONSTRAINTS).map((c) => `<li><b>${esc(c.label)}</b> : ${esc(c.desc)}${c.only ? ` <span class="muted">(${esc(c.only)})</span>` : ''}</li>`).join('')}</ul>
+    </div>
+    <h3>Tirages</h3>
+    <div class="card">
+      <p>Quand un défi tire un lieu (magasin, boutique, atelier, salon), il tire d'abord le lieu, puis seulement ce qu'on peut y faire : pas de combinaison impossible.</p>
+      <p class="small muted">Répartitions fixes : véhicule terrestre 70 %, moto 20 %, bateau 10 % ; Jason ou Lucia, coiffeur ou tatoueur, chien ou chat : une chance sur deux.</p>
+    </div>
+    <h3>Cas particuliers</h3>
+    <div class="card">
+      <p><b>Personnage tiré :</b> si le changement de personnage est impossible à ce moment de l'histoire, la relance est offerte.</p>
+      <p><b>Restaurant :</b> boisson sans alcool uniquement, pour que l'ivresse reste un choix. Lieu insolite : tout endroit sans icône sur la carte, à manger ou à boire au choix.</p>
+      <p><b>Armurerie :</b> si le joueur possède déjà toutes les armes du type tiré, ou n'a pas assez d'argent, acheter des munitions de ce type (ou vendre une arme de ce type chez un prêteur sur gage) valide le défi. S'il a aussi toutes les munitions, entrer dans le magasin tiré suffit.</p>
+      <p><b>Vêtements :</b> si l'article choisi est trop cher, le spectateur en choisit un autre. Si la boutique n'a pas la partie tirée, on cherche dans une autre boutique du même style ou on relance normalement.</p>
+      <p class="small muted">L'argent ne doit jamais bloquer un défi : c'est l'action qui compte.</p>
     </div>
     <h3>Le reste</h3>
     <div class="card">
       <p><b>Relances :</b> ${S.game.freeRerolls} gratuite par tour, puis +${S.game.paidRerollSips} gorgée par relance si l'autre est d'accord.</p>
-      <p><b>Ivresse :</b> pompette vers 3 verres dans le jeu, +${S.game.drunkBonus1} par défi réussi ; bourré vers 6 verres, +${S.game.drunkBonus2}. Changer pour l'autre personnage, sobre, annule le bonus. Personnage encore ivre en fin de tour : on recharge la sauvegarde.</p>
+      <p><b>Ivresse :</b> pompette à 3 verres dans le jeu, +${S.game.drunkBonus1} par défi réussi ; bourré à 6 verres, +${S.game.drunkBonus2}. Changer pour l'autre personnage, sobre, annule le bonus. Personnage encore ivre en fin de tour : on recharge la sauvegarde.</p>
       <p><b>Événement aléatoire :</b> si on tombe dessus par hasard et qu'on va au bout, l'arbitre boit ${S.game.eventSips}.</p>
       <p><b>Pénalités :</b> Circulation normale, +2 à chaque échec. Feux rouges, +1 par feu grillé.</p>
       <p><b>Sauvegarde :</b> sauvegarde manuelle avant de jouer, rechargée à la fin.</p>
-    </div>`;
+    </div>
+    <p class="small muted center">Carte officielle de Leonida © Rockstar Games. Projet de fan non officiel.</p>`;
 }
 
 /* ---- Réglages ---- */
@@ -810,7 +1053,11 @@ function fmtPct(p) {
 }
 
 function wheelUsers(key) {
-  return S.defis.filter((d) => (d.draws || []).includes(key)).map((d) => d.name);
+  const users = S.defis
+    .filter((d) => (d.draws || []).some((k) => k === key || (COMPOSITES[k] && COMPOSITES[k].wheels.includes(key))))
+    .map((d) => d.name);
+  for (const c of Object.values(CONSTRAINTS)) if (c.wheel === key) users.push(`la mise « ${c.label} »`);
+  return users;
 }
 
 function wheelEditor(key) {
@@ -883,11 +1130,13 @@ function renderSettings() {
         <label class="field"><span>Défis par tour</span><select data-set="defisPerTurn">${[4, 6, 8].map((v) => `<option value="${v}" ${+g.defisPerTurn === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         ${numField('Relances gratuites', 'freeRerolls', g.freeRerolls)}
         ${numField('Relance payante (gorgées)', 'paidRerollSips', g.paidRerollSips)}
-        ${numField('Bonus contrainte', 'constraintBonus', g.constraintBonus)}
+        ${numField('Mise gagnée (points)', 'constraintBonus', g.constraintBonus)}
+        ${numField('Mise perdue (gorgées)', 'miseSips', g.miseSips)}
         ${numField('Événement aléatoire (gorgées)', 'eventSips', g.eventSips)}
         ${numField('Bonus pompette', 'drunkBonus1', g.drunkBonus1)}
         ${numField('Bonus bourré', 'drunkBonus2', g.drunkBonus2)}
       </div>
+      <label class="check"><input type="checkbox" data-set="randomStart" ${g.randomStart ? 'checked' : ''}> Point de départ aléatoire avant chaque tour</label>
       <label class="check"><input type="checkbox" data-set="sound" ${g.sound ? 'checked' : ''}> Son à la fin des chronos</label>
       <label class="check"><input type="checkbox" data-set="vibrate" ${g.vibrate ? 'checked' : ''}> Vibreur</label>
       <label class="check"><input type="checkbox" data-set="wakeLock" ${g.wakeLock ? 'checked' : ''}> Garder l'écran allumé pendant le chrono</label>
@@ -899,6 +1148,7 @@ function renderSettings() {
 
     <h3>Roues</h3>
     <p class="small muted">Touchez la rareté d'une case pour la changer : <b>Commune</b>, <b>Peu commune</b> (2 fois moins probable) ou <b>Rare</b> (3 fois moins probable). Le pourcentage indique la chance de tomber sur chaque case.</p>
+    <p class="small muted">Répartitions fixes, non modifiables : véhicule terrestre 70 %, moto 20 %, bateau 10 % ; Jason ou Lucia, coiffeur ou tatoueur, chien ou chat : une chance sur deux.</p>
     ${wheels}
 
     <h3>Défis</h3>
@@ -993,10 +1243,26 @@ function animateDraw(indices) {
 const actions = {
   go: (el) => go(el.dataset.view),
 
+  'start-point'() {
+    G.startPoint = pickStartPoint();
+    G.phase = 'start';
+    saveGame();
+    go('game');
+    announce(`Point de départ : case ${G.startPoint.cell}.`);
+  },
+
+  'start-reroll'() {
+    G.startPoint = pickStartPoint();
+    saveGame();
+    render();
+    announce(`Nouveau point de départ : case ${G.startPoint.cell}.`);
+  },
+
   async draw() {
     G.current = newTurn();
     G.phase = 'play';
     saveGame();
+    window.scrollTo(0, 0);
     render();
     animateDraw(G.current.defis.map((_, i) => i));
     announce(`${G.current.defis.length} défis tirés.`);
@@ -1037,23 +1303,42 @@ const actions = {
     const i = +el.dataset.i;
     const inst = G.current.defis[i];
     const def = defById(inst.id);
-    const list = def.cons || [];
+    const list = consFor(def, inst);
     if (!list.length || inst.constraint) return;
     const key = list[rand(list.length)];
     const c = CONSTRAINTS[key];
-    const detail = c.variants ? `${c.desc} : ${c.variants[rand(c.variants.length)]}` : c.desc;
+    let detail = c.desc;
+    if (c.variants) detail = `${c.desc} : ${c.variants[rand(c.variants.length)]}`;
+    else if (c.wheel) detail = `${c.desc} : ${pickFrom(c.wheel).value}`;
     inst.constraint = { key, detail };
     // un chrono de défi pas encore lancé suit la contrainte Temps ÷2
     saveGame();
     render();
     const box = $(`[data-cons-box="${i}"] b`);
-    if (box) shuffleText(box, list.map((k) => `Contrainte : ${CONSTRAINTS[k].label}`), 650, `Contrainte : ${c.label}`);
-    announce(`Contrainte : ${c.label}.`);
+    if (box) shuffleText(box, list.map((k) => `Mise : ${CONSTRAINTS[k].label}`), 650, `Mise : ${c.label}`);
+    announce(`Mise : ${c.label}.`);
+  },
+
+  // Changement de personnage impossible : relance offerte, sans toucher au compte des relances.
+  async 'reroll-perso'(el) {
+    const i = +el.dataset.i;
+    const cur = G.current;
+    const inst = cur.defis[i];
+    if (!inst || inst.timer || inst.constraint || cur.timeUp) return;
+    const ok = await confirmBox('Personnage indisponible ?', 'Si le changement de personnage est impossible à ce moment de l\'histoire, le défi est remplacé sans compter de relance. Le spectateur juge.', 'Relancer (offert)');
+    if (!ok) return;
+    const [def] = pickDefis(1, cur.defis.map((d) => d.id));
+    if (!def) return;
+    cur.defis[i] = newInstance(def);
+    saveGame();
+    render();
+    animateDraw([i]);
   },
 
   async reroll(el) {
     const i = +el.dataset.i;
     const cur = G.current;
+    if (cur.defis[i] && cur.defis[i].constraint) return;
     const free = cur.rerolls < (+S.game.freeRerolls || 0);
     if (!free) {
       const ok = await confirmBox('Relance payante', `La relance gratuite est déjà utilisée. Celle-ci coûte <b>${gorgees(+S.game.paidRerollSips)}</b> à ${esc(me().name)}, et l'autre joueur doit être d'accord.`, 'Relancer quand même');
@@ -1176,6 +1461,7 @@ const actions = {
     G.turn += 1;
     G.phase = 'prep';
     G.current = null;
+    G.startPoint = null;
     saveGame();
     go('game');
   },

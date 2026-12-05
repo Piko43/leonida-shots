@@ -1,11 +1,13 @@
 // Service worker : garde l'appli disponible hors ligne.
 // Changer le numéro de version à chaque mise à jour des fichiers.
-const CACHE = 'leonida-shots-build-4';
+const CACHE = 'leonida-shots-build-5';
 const ASSETS = [
   './',
   './index.html',
   './style.css',
   './data.js',
+  './carte.js',
+  './img/carte-leonida.jpg',
   './app.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
